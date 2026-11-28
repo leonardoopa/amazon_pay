@@ -89,8 +89,9 @@ def test_respeita_a_orientacao_exif():
     assert base - topo > direita - esquerda
 
 
-def test_jpeg_grande_e_reduzido_pelo_decodificador_e_aceito():
-    img = Image.new("RGB", (3000, 3000), VERMELHO)
+@pytest.mark.parametrize("tamanho", [(3000, 3000), (4000, 2000), (2999, 2999)])
+def test_jpeg_grande_e_reduzido_pelo_decodificador_e_aceito(tamanho):
+    img = Image.new("RGB", tamanho, VERMELHO)
     saida = abrir(padronizar(em_bytes(img, "JPEG")))
     assert saida.size == (1080, 1080)
 

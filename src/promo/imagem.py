@@ -22,9 +22,6 @@ PIXELS_DECLARADOS_MAXIMOS = 16_000_000
 PIXELS_MAXIMOS = 7_000_000
 LADO_MINIMO = 50
 TOLERANCIA_DO_BRANCO = 8
-# O JPEG acima de PIXELS_MAXIMOS e reduzido ja na decodificacao, mas sem nenhum
-# lado ficar menor que isto.
-ALVO_DA_REDUCAO = 1500
 # Lado maior com que se apara e redimensiona, para as copias terem teto.
 LADO_DE_TRABALHO = 2000
 
@@ -70,9 +67,10 @@ def _decodificar(foto: Image.Image) -> Image.Image:
     if min(largura, altura) < LADO_MINIMO or area > PIXELS_DECLARADOS_MAXIMOS:
         raise ValueError(f"Foto de tamanho recusado: {largura}x{altura}")
     if area > PIXELS_MAXIMOS:
-        # So o JPEG atende ao draft. Abaixo do teto ele nao e chamado: tiraria
-        # detalhe de que o produto precisa depois de aparada a borda.
-        foto.draft("RGB", (ALVO_DA_REDUCAO, ALVO_DA_REDUCAO))
+        # So o JPEG atende ao draft, que aqui o decodifica pela metade. Abaixo
+        # do teto ele nao e chamado: tiraria detalhe de que o produto precisa
+        # depois de aparada a borda.
+        foto.draft("RGB", (largura // 2, altura // 2))
         if foto.width * foto.height > PIXELS_MAXIMOS:
             raise ValueError(f"Foto grande demais para abrir: {largura}x{altura}")
     ImageOps.exif_transpose(foto, in_place=True)
