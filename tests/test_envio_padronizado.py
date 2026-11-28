@@ -9,7 +9,13 @@ from __future__ import annotations
 
 import base64
 import io
+import itertools
 import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -75,6 +81,46 @@ def test_aviso_final_leva_a_url_e_o_ultimo_erro(caplog):
     assert len(caplog.records) == 1
     aviso = caplog.records[0].getMessage()
     assert PEQUENA in aviso and "Foto devolveu 403" in aviso
+
+
+@pytest.mark.parametrize(
+    "demora, tentadas", [(11.0, [GRANDE, PEQUENA]), (13.0, [GRANDE])]
+)
+def test_prazo_vencido_nao_comeca_outra_variante(
+    monkeypatch, caplog, demora, tentadas
+):
+    """Uma CDN lenta nao pode segurar o post por um download atras do outro."""
+    agora = [100.0]
+    relogio = SimpleNamespace(monotonic=lambda: agora[0])
+    monkeypatch.setattr(imagem, "time", relogio, raising=False)
+    baixar, pedidos = baixador(
+        {GRANDE: ValueError("Foto demorou demais"), PEQUENA: foto("WEBP")}
+    )
+
+    def baixar_devagar(url):
+        agora[0] += demora
+        return baixar(url)
+
+    with caplog.at_level(logging.WARNING, logger="promo"):
+        saida = imagem.preparar_foto(PEQUENA, baixar_devagar)
+
+    assert pedidos == tentadas
+    assert (saida is None) is (PEQUENA not in tentadas)
+    avisos = [registro.getMessage() for registro in caplog.records]
+    if saida is None:
+        assert len(avisos) == 1
+        assert PEQUENA in avisos[0] and "Foto demorou demais" in avisos[0]
+    else:
+        assert avisos == []
+
+
+def test_primeira_variante_e_sempre_tentada(monkeypatch):
+    leituras = itertools.count(0.0, 100.0)
+    relogio = SimpleNamespace(monotonic=lambda: next(leituras))
+    monkeypatch.setattr(imagem, "time", relogio, raising=False)
+    baixar, pedidos = baixador({GRANDE: foto()})
+    assert imagem.preparar_foto(PEQUENA, baixar)
+    assert pedidos == [GRANDE]
 
 
 @pytest.mark.parametrize(
@@ -180,7 +226,11 @@ class UploadQueFalha(FakeEvolution):
 
 @pytest.mark.parametrize(
     "erro",
-    [httpx.ReadTimeout("sem resposta"), httpx.RemoteProtocolError("conexao caiu")],
+    [
+        httpx.ReadTimeout("sem resposta"),
+        httpx.RemoteProtocolError("conexao caiu"),
+        httpx.ReadError("conexao reiniciada"),
+    ],
 )
 def test_upload_sem_resposta_sobe_sem_reenviar(preparo, erro):
     """A Evolution pode ja ter aceitado: mandar de novo duplicaria o post."""
@@ -211,3 +261,55 @@ def test_foto_local_vai_intacta(preparo, tmp_path):
 def test_legenda_longa_nao_prepara_foto(preparo):
     FakeEvolution().send_post("x" * (CAPTION_LIMIT + 1), PEQUENA)
     assert preparo == []
+
+
+def test_cadeia_inteira_trocando_so_o_transporte(monkeypatch):
+    """Do `send_post` ao JPEG enviado, sem nada de mentira alem da rede."""
+    monkeypatch.delenv("IMAGEM_PADRONIZADA", raising=False)
+    # Desfaz a fixture automatica do conftest, que desliga o preparo na suite.
+    monkeypatch.setattr(modulo, "preparar_foto", imagem.preparar_foto)
+    saida = io.BytesIO()
+    # Ruido, para o arquivo passar de FOTO_MINIMA_BYTES.
+    Image.effect_noise((300, 300), 80).convert("RGB").save(saida, "WEBP")
+    original = saida.getvalue()
+    pedidos = []
+
+    def responder(pedido: httpx.Request) -> httpx.Response:
+        pedidos.append(str(pedido.url))
+        if str(pedido.url) == GRANDE:
+            return httpx.Response(404)
+        return httpx.Response(
+            200, headers={"content-type": "image/webp"}, content=original
+        )
+
+    real = httpx.Client
+    monkeypatch.setattr(
+        modulo.httpx,
+        "Client",
+        lambda **kw: real(transport=httpx.MockTransport(responder), **kw),
+    )
+    evo = FakeEvolution()
+
+    evo.send_post("Oferta", PEQUENA)
+
+    assert pedidos == [GRANDE, PEQUENA]
+    [(caminho, corpo)] = evo.enviados
+    assert caminho == "/message/sendMedia" and corpo["caption"] == "Oferta"
+    enviada = Image.open(io.BytesIO(base64.b64decode(corpo["media"])))
+    assert (enviada.format, enviada.size) == ("JPEG", (1080, 1080))
+
+
+def test_importar_a_entrega_nao_carrega_o_pillow(tmp_path):
+    """O container do assistente (160 MiB) importa a entrega e nao trata foto."""
+    fonte = Path(__file__).resolve().parents[1] / "src"
+    codigo = "import sys, promo.delivery.evolution; print('PIL' in sys.modules)"
+    resultado = subprocess.run(
+        [sys.executable, "-c", codigo],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(fonte)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert resultado.returncode == 0, resultado.stderr
+    assert resultado.stdout.strip() == "False"

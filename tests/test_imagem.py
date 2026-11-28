@@ -1,7 +1,7 @@
 import io
 
 import pytest
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageFile
 
 from promo.imagem import padronizar
 
@@ -94,6 +94,36 @@ def test_jpeg_grande_e_reduzido_pelo_decodificador_e_aceito(tamanho):
     img = Image.new("RGB", tamanho, VERMELHO)
     saida = abrir(padronizar(em_bytes(img, "JPEG")))
     assert saida.size == (1080, 1080)
+
+
+@pytest.mark.parametrize(
+    "modo, cor, extra",
+    [("RGB", VERMELHO, {"progressive": True}), ("CMYK", (0, 255, 255, 0), {})],
+    ids=["progressivo", "cmyk"],
+)
+def test_jpeg_grande_progressivo_ou_cmyk_e_recusado_sem_decodificar(
+    monkeypatch, modo, cor, extra
+):
+    # O libjpeg guarda os coeficientes da foto inteira, mesmo reduzindo pela metade.
+    bruto = em_bytes(Image.new(modo, (4000, 4000), cor), "JPEG", **extra)
+    decodificadas = []
+    carregar = ImageFile.ImageFile.load
+
+    def espiar(foto):
+        decodificadas.append(foto.size)
+        return carregar(foto)
+
+    monkeypatch.setattr(ImageFile.ImageFile, "load", espiar)
+    with pytest.raises(ValueError, match="em progressivo ou CMYK"):
+        padronizar(bruto)
+    assert decodificadas == []
+
+
+def test_jpeg_progressivo_pequeno_e_aceito():
+    img = Image.new("RGB", (800, 500), VERMELHO)
+    bruto = em_bytes(img, "JPEG", progressive=True)
+    assert abrir(bruto).info.get("progressive")
+    assert abrir(padronizar(bruto)).size == (1080, 1080)
 
 
 def test_png_grande_demais_para_decodificar_e_recusado():

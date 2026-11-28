@@ -10,11 +10,17 @@ from __future__ import annotations
 
 import io
 import logging
+import time
 from collections.abc import Callable
-
-from PIL import Image, ImageFilter, ImageOps
+from typing import TYPE_CHECKING
 
 from .imagem_fontes import variantes_em_alta
+
+if TYPE_CHECKING:
+    # So para as anotacoes. O Pillow e importado dentro das funcoes que o usam,
+    # para que importar a entrega (o assistente, de 160 MiB, a importa) nao o
+    # carregue por aqui. O google-genai carrega o PIL.Image por conta propria.
+    from PIL import Image
 
 log = logging.getLogger("promo")
 
@@ -30,6 +36,9 @@ LADO_MINIMO = 50
 TOLERANCIA_DO_BRANCO = 8
 # Lado maior com que se apara e redimensiona, para as copias terem teto.
 LADO_DE_TRABALHO = 2000
+# Segundos desde a primeira tentativa depois dos quais nao se comeca outra
+# variante: o post nao espera um download lento atras do outro.
+PRAZO_ENTRE_VARIANTES = 12.0
 
 # O MPO (JPEG com mais de um quadro) entra pelo leitor de "JPEG".
 FORMATOS_ACEITOS = ("JPEG", "PNG", "WEBP")
@@ -43,11 +52,15 @@ def preparar_foto(url: str, baixar: Callable[[str], bytes]) -> bytes | None:
     """A foto de `url` ja padronizada, ou None quando nenhuma variante serve.
 
     Tenta os enderecos de `variantes_em_alta`, na ordem, e fica com o primeiro
-    que baixa e padroniza. Nao levanta: sem foto tratada, quem chama envia como
-    antes.
+    que baixa e padroniza. A primeira tentativa sempre acontece; outra so comeca
+    dentro de PRAZO_ENTRE_VARIANTES. Nao levanta: sem foto tratada, quem chama
+    envia como antes.
     """
     ultimo_erro: Exception | None = None
-    for variante in variantes_em_alta(url):
+    inicio = time.monotonic()
+    for posicao, variante in enumerate(variantes_em_alta(url)):
+        if posicao and time.monotonic() - inicio > PRAZO_ENTRE_VARIANTES:
+            break
         try:
             return padronizar(baixar(variante))
         except Exception as exc:  # noqa: BLE001 - a foto nao pode custar o post
@@ -64,8 +77,10 @@ def padronizar(bruto: bytes) -> bytes:
     Levanta somente ValueError, quando nao da para tratar: formato que nao e
     JPEG, PNG nem WEBP, arquivo quebrado, lado menor que LADO_MINIMO, foto
     grande demais (PIXELS_DECLARADOS_MAXIMOS no cabecalho, PIXELS_MAXIMOS a
-    decodificar) ou imagem toda branca.
+    decodificar, ou JPEG progressivo ou CMYK acima deste) ou imagem toda branca.
     """
+    from PIL import Image
+
     try:
         with Image.open(io.BytesIO(bruto), formats=FORMATOS_ACEITOS) as foto:
             pixels = _decodificar(foto)
@@ -87,11 +102,21 @@ def _decodificar(foto: Image.Image) -> Image.Image:
     O tamanho e conferido antes de decodificar, so com o cabecalho. Devolve a
     propria `foto` quando ela ja serve.
     """
+    from PIL import Image, ImageOps
+
     largura, altura = foto.size
     area = largura * altura
     if min(largura, altura) < LADO_MINIMO or area > PIXELS_DECLARADOS_MAXIMOS:
         raise ValueError(f"Foto de tamanho recusado: {largura}x{altura}")
     if area > PIXELS_MAXIMOS:
+        # No progressivo o libjpeg guarda os coeficientes da foto inteira, mesmo
+        # decodificando pela metade (medido: +80 a +165 MiB). O CMYK, de quatro
+        # canais, tambem fica de fora.
+        progressivo = foto.info.get("progressive") or foto.info.get("progression")
+        if progressivo or foto.mode == "CMYK":
+            raise ValueError(
+                f"Foto grande demais em progressivo ou CMYK: {largura}x{altura}"
+            )
         # So o JPEG atende ao draft, que aqui o decodifica pela metade. Abaixo
         # do teto ele nao e chamado: tiraria detalhe de que o produto precisa
         # depois de aparada a borda.
@@ -109,6 +134,8 @@ def _decodificar(foto: Image.Image) -> Image.Image:
 
 def _enquadrar(foto: Image.Image) -> bytes:
     """Apara a borda quase branca, encaixa o produto no quadrado e grava."""
+    from PIL import Image, ImageFilter
+
     # Acende o canal que se afasta do branco mais que a tolerancia. O getbbox
     # conta o pixel com qualquer canal aceso, ou seja, vale o maior dos tres:
     # amarelo claro, que sumiria numa conversao para cinza, fica no recorte.

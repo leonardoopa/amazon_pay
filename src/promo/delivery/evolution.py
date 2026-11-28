@@ -372,8 +372,11 @@ class Evolution:
         enviada em bytes por nos. Se o preparo nao der foto, ou a Evolution
         recusar os bytes, segue o envio pela URL. `IMAGEM_PADRONIZADA=false`
         pula esse passo. Arquivo local vai sempre como esta. Se o envio dos
-        bytes tratados fica sem resposta (`httpx.ReadTimeout` ou
-        `httpx.RemoteProtocolError`), o erro sobe sem outra tentativa aqui.
+        bytes tratados fica sem resposta (`httpx.ReadTimeout`, `httpx.ReadError`
+        ou `httpx.RemoteProtocolError`), o erro sobe sem outra tentativa nesta
+        chamada. Isso nao afasta a duplicata: a fila conta a tentativa como falha
+        e tenta de novo mais tarde (no maximo `MAX_SEND_ATTEMPTS` no total), e o
+        post ainda sai duas vezes se a Evolution ja tinha aceitado o envio.
 
         Repare no que NAO tem aqui: janela de 24h. Ela e uma regra da Cloud API
         da Meta, e a Evolution nao passa por ela -- entao o pipeline nunca vai
@@ -401,11 +404,17 @@ class Evolution:
                         return self._enviar_bytes(foto, text, to)
                     except NotConnected:
                         raise
-                    except (httpx.ReadTimeout, httpx.RemoteProtocolError):
+                    except (
+                        httpx.ReadTimeout,
+                        httpx.ReadError,
+                        httpx.RemoteProtocolError,
+                    ):
                         # O pedido saiu e a resposta nao veio: a Evolution pode
-                        # ja ter aceitado a mensagem, e mandar pela URL ou em
-                        # texto agora poria o post duas vezes no grupo. O erro
-                        # sobe, e a fila tenta de novo mais tarde.
+                        # ja ter aceitado a mensagem. Subir o erro so evita outra
+                        # tentativa nesta chamada (pela URL ou em texto). A fila
+                        # conta a falha e tenta de novo mais tarde, no maximo
+                        # MAX_SEND_ATTEMPTS vezes, entao a duplicata ainda e
+                        # possivel.
                         raise
                     except Exception as exc:  # noqa: BLE001 - segue pela URL
                         log.warning("Envio da foto padronizada falhou: %s", exc)
