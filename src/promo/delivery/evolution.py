@@ -371,7 +371,9 @@ class Evolution:
         Foto que chega como URL sai padronizada (ver `promo.imagem`), baixada e
         enviada em bytes por nos. Se o preparo nao der foto, ou a Evolution
         recusar os bytes, segue o envio pela URL. `IMAGEM_PADRONIZADA=false`
-        pula esse passo. Arquivo local vai sempre como esta.
+        pula esse passo. Arquivo local vai sempre como esta. Se o envio dos
+        bytes tratados fica sem resposta (`httpx.ReadTimeout` ou
+        `httpx.RemoteProtocolError`), o erro sobe sem outra tentativa aqui.
 
         Repare no que NAO tem aqui: janela de 24h. Ela e uma regra da Cloud API
         da Meta, e a Evolution nao passa por ela -- entao o pipeline nunca vai
@@ -398,6 +400,12 @@ class Evolution:
                     try:
                         return self._enviar_bytes(foto, text, to)
                     except NotConnected:
+                        raise
+                    except (httpx.ReadTimeout, httpx.RemoteProtocolError):
+                        # O pedido saiu e a resposta nao veio: a Evolution pode
+                        # ja ter aceitado a mensagem, e mandar pela URL ou em
+                        # texto agora poria o post duas vezes no grupo. O erro
+                        # sobe, e a fila tenta de novo mais tarde.
                         raise
                     except Exception as exc:  # noqa: BLE001 - segue pela URL
                         log.warning("Envio da foto padronizada falhou: %s", exc)

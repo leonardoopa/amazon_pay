@@ -11,6 +11,7 @@ import base64
 import io
 import logging
 
+import httpx
 import pytest
 from PIL import Image
 
@@ -160,6 +161,42 @@ def test_instancia_caida_sobe_sem_outra_tentativa(preparo):
     with pytest.raises(NotConnected):
         evo.send_post("Oferta", PEQUENA)
     assert evo.enviados == []
+
+
+class UploadQueFalha(FakeEvolution):
+    """O envio dos bytes levanta `erro`; envio por URL e texto passam."""
+
+    def __init__(self, erro):
+        super().__init__()
+        self.erro = erro
+        self.tentativas = []
+
+    def _send(self, path, payload):
+        self.tentativas.append(payload)
+        if payload.get("media") and not payload["media"].startswith("http"):
+            raise self.erro
+        return super()._send(path, payload)
+
+
+@pytest.mark.parametrize(
+    "erro",
+    [httpx.ReadTimeout("sem resposta"), httpx.RemoteProtocolError("conexao caiu")],
+)
+def test_upload_sem_resposta_sobe_sem_reenviar(preparo, erro):
+    """A Evolution pode ja ter aceitado: mandar de novo duplicaria o post."""
+    evo = UploadQueFalha(erro)
+    with pytest.raises(type(erro)):
+        evo.send_post("Oferta", PEQUENA)
+    assert len(evo.tentativas) == 1
+    assert evo.enviados == []
+
+
+def test_conexao_recusada_no_upload_cai_para_a_url(preparo):
+    """Sem conexao nada chegou a Evolution: da para tentar pela URL."""
+    evo = UploadQueFalha(httpx.ConnectError("recusada"))
+    evo.send_post("Oferta", PEQUENA)
+    assert [c["media"] for _, c in evo.enviados] == [PEQUENA]
+    assert len(evo.tentativas) == 2
 
 
 def test_foto_local_vai_intacta(preparo, tmp_path):
