@@ -2,15 +2,21 @@
 
 Cada loja manda a foto numa proporcao e num tamanho. Aqui os bytes baixados
 viram um JPEG de 1080x1080, fundo branco, com o produto aparado e centralizado.
-Nada e gravado em disco, e o container do bot so tem 256 MiB: por isso cada
-passo evita copiar a imagem inteira sem precisar.
+Nada e gravado em disco, e o container do bot tem pouca memoria (320 MiB na VPS):
+por isso cada passo evita copiar a imagem inteira sem precisar.
 """
 
 from __future__ import annotations
 
 import io
+import logging
+from collections.abc import Callable
 
 from PIL import Image, ImageFilter, ImageOps
+
+from .imagem_fontes import variantes_em_alta
+
+log = logging.getLogger("promo")
 
 LADO = 1080
 MARGEM = 40
@@ -31,6 +37,25 @@ FORMATOS_ACEITOS = ("JPEG", "PNG", "WEBP")
 AREA_DO_PRODUTO = LADO - 2 * MARGEM
 # Nitidez leve so quando a ampliacao passa disto e ja borra.
 AMPLIACAO_QUE_PEDE_NITIDEZ = 1.2
+
+
+def preparar_foto(url: str, baixar: Callable[[str], bytes]) -> bytes | None:
+    """A foto de `url` ja padronizada, ou None quando nenhuma variante serve.
+
+    Tenta os enderecos de `variantes_em_alta`, na ordem, e fica com o primeiro
+    que baixa e padroniza. Nao levanta: sem foto tratada, quem chama envia como
+    antes.
+    """
+    ultimo_erro: Exception | None = None
+    for variante in variantes_em_alta(url):
+        try:
+            return padronizar(baixar(variante))
+        except Exception as exc:  # noqa: BLE001 - a foto nao pode custar o post
+            ultimo_erro = exc
+            log.debug("Foto nao tratada (%s): %s", variante, exc)
+    # O erro vai no aviso: se algo passar a recusar toda foto, o log mostra.
+    log.warning("Foto sem tratamento (%s): %s", url, ultimo_erro)
+    return None
 
 
 def padronizar(bruto: bytes) -> bytes:

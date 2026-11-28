@@ -299,6 +299,19 @@ def entrega_continua() -> bool:
     }
 
 
+def imagem_padronizada() -> bool:
+    """Se a foto que chega como URL sai tratada: quadrado branco de 1080x1080.
+
+    Ligada por padrao. Foto em arquivo local nunca e tratada. So vale para o
+    backend 'evolution'. 'false' volta a mandar a URL para a Evolution.
+    """
+    return _optional("IMAGEM_PADRONIZADA", "true").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+    }
+
+
 def fonte_rapida() -> bool:
     """Se os grupos-fonte `prioridade: true` ganham um ciclo proprio e curto.
 

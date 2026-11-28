@@ -86,3 +86,14 @@ def amazon_sempre_tem_foto(monkeypatch):
     from promo.sources import amazon_link
 
     monkeypatch.setattr(amazon_link, "foto_existe", lambda asin: True)
+
+
+@pytest.fixture(autouse=True)
+def sem_preparo_de_foto(monkeypatch):
+    """A suite nao baixa foto pela rede para padroniza-la no envio.
+
+    Quem testa o envio da foto tratada sobrescreve com `monkeypatch.setattr`.
+    """
+    monkeypatch.setattr(
+        "promo.delivery.evolution.preparar_foto", lambda url, baixar: None
+    )
