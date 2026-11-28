@@ -1,7 +1,7 @@
 import io
 
 import pytest
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 
 from promo.imagem import padronizar
 
@@ -87,6 +87,31 @@ def test_respeita_a_orientacao_exif():
         abrir(padronizar(em_bytes(img, "JPEG", exif=exif)))
     )
     assert base - topo > direita - esquerda
+
+
+def test_jpeg_grande_e_reduzido_pelo_decodificador_e_aceito():
+    img = Image.new("RGB", (3000, 3000), VERMELHO)
+    saida = abrir(padronizar(em_bytes(img, "JPEG")))
+    assert saida.size == (1080, 1080)
+
+
+def test_png_grande_demais_para_decodificar_e_recusado():
+    with pytest.raises(ValueError):
+        padronizar(em_bytes(Image.new("RGB", (3000, 3000), VERMELHO)))
+
+
+def test_listras_finas_de_foto_grande_continuam_visiveis():
+    # Listras de 2 px a partir de uma coluna impar: um JPEG decodificado pela
+    # metade as perde por inteiro, e o produto vira uma mancha lisa.
+    img = Image.new("RGB", (2400, 2400), "white")
+    desenho = ImageDraw.Draw(img)
+    desenho.rectangle((651, 651, 1750, 1750), fill=(200, 200, 200))
+    for x in range(651, 1751, 4):
+        desenho.rectangle((x, 651, x + 1, 1750), fill="black")
+    saida = abrir(padronizar(em_bytes(img, "JPEG", quality=95))).convert("L")
+    linha = saida.crop((100, 540, 980, 541)).tobytes()
+    media = sum(linha) / len(linha)
+    assert sum(abs(v - media) for v in linha) / len(linha) > 40
 
 
 @pytest.mark.parametrize(

@@ -16,9 +16,17 @@ LADO = 1080
 MARGEM = 40
 AMPLIACAO_MAXIMA = 2.5
 QUALIDADE = 90
-PIXELS_MAXIMOS = 16_000_000
+# Acima disto no cabecalho, a foto e recusada sem olhar mais nada.
+PIXELS_DECLARADOS_MAXIMOS = 16_000_000
+# Teto do que e de fato decodificado, que e o que pesa na memoria.
+PIXELS_MAXIMOS = 7_000_000
 LADO_MINIMO = 50
 TOLERANCIA_DO_BRANCO = 8
+# O JPEG acima de PIXELS_MAXIMOS e reduzido ja na decodificacao, mas sem nenhum
+# lado ficar menor que isto.
+ALVO_DA_REDUCAO = 1500
+# Lado maior com que se apara e redimensiona, para as copias terem teto.
+LADO_DE_TRABALHO = 2000
 
 # O MPO (JPEG com mais de um quadro) entra pelo leitor de "JPEG".
 FORMATOS_ACEITOS = ("JPEG", "PNG", "WEBP")
@@ -32,14 +40,18 @@ def padronizar(bruto: bytes) -> bytes:
     """Bytes de um JPEG 1080x1080 com o produto inteiro sobre fundo branco.
 
     Levanta somente ValueError, quando nao da para tratar: formato que nao e
-    JPEG, PNG nem WEBP, arquivo quebrado, lado menor que LADO_MINIMO, mais de
-    PIXELS_MAXIMOS pixels ou imagem toda branca.
+    JPEG, PNG nem WEBP, arquivo quebrado, lado menor que LADO_MINIMO, foto
+    grande demais (PIXELS_DECLARADOS_MAXIMOS no cabecalho, PIXELS_MAXIMOS a
+    decodificar) ou imagem toda branca.
     """
     try:
         with Image.open(io.BytesIO(bruto), formats=FORMATOS_ACEITOS) as foto:
             pixels = _decodificar(foto)
             if pixels is not foto:
                 foto.close()  # solta o original antes das proximas copias
+            # Reduz no proprio objeto; o que ja cabe fica como esta.
+            limite = (LADO_DE_TRABALHO, LADO_DE_TRABALHO)
+            pixels.thumbnail(limite, Image.Resampling.LANCZOS)
             return _enquadrar(pixels)
     except ValueError:
         raise
@@ -54,10 +66,15 @@ def _decodificar(foto: Image.Image) -> Image.Image:
     propria `foto` quando ela ja serve.
     """
     largura, altura = foto.size
-    if min(largura, altura) < LADO_MINIMO or largura * altura > PIXELS_MAXIMOS:
+    area = largura * altura
+    if min(largura, altura) < LADO_MINIMO or area > PIXELS_DECLARADOS_MAXIMOS:
         raise ValueError(f"Foto de tamanho recusado: {largura}x{altura}")
-    # JPEG grande ja sai reduzido do decodificador; os outros formatos ignoram.
-    foto.draft("RGB", (AREA_DO_PRODUTO, AREA_DO_PRODUTO))
+    if area > PIXELS_MAXIMOS:
+        # So o JPEG atende ao draft. Abaixo do teto ele nao e chamado: tiraria
+        # detalhe de que o produto precisa depois de aparada a borda.
+        foto.draft("RGB", (ALVO_DA_REDUCAO, ALVO_DA_REDUCAO))
+        if foto.width * foto.height > PIXELS_MAXIMOS:
+            raise ValueError(f"Foto grande demais para abrir: {largura}x{altura}")
     ImageOps.exif_transpose(foto, in_place=True)
     if foto.has_transparency_data:
         com_alfa = foto if foto.mode == "RGBA" else foto.convert("RGBA")
