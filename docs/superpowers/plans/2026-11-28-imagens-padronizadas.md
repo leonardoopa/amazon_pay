@@ -14,7 +14,7 @@
 
 - Saída: JPEG RGB 1080x1080, fundo branco, qualidade 90; produto em no máximo 1000x1000 (margem de 40 px).
 - Ampliação máxima 2,5; nitidez leve só quando o fator passa de 1,2.
-- Entrada aceita: JPEG (inclui MPO), PNG, WEBP; no máximo 16.000.000 pixels; lado mínimo 50 px.
+- Entrada aceita: JPEG (inclui MPO), PNG, WEBP; no máximo 16.000.000 pixels no cabeçalho e 7.000.000 a decodificar; lado mínimo 50 px; lado de trabalho até 2000 px.
 - Foto em arquivo local não muda. Backend `cloud`, assistente e site não mudam.
 - `IMAGEM_PADRONIZADA` ligada por padrão; `false`, `0` ou `no` desliga.
 - Nada gravado em disco.

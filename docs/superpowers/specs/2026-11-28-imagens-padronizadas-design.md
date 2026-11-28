@@ -80,7 +80,11 @@ original. O original sempre está na lista.
 `padronizar(bruto: bytes) -> bytes` (levanta `ValueError` quando não dá):
 
 - aceita JPEG, PNG e WEBP; recusa GIF (o pixel 1x1 da Amazon) e o resto;
-- recusa imagem com mais de 16 milhões de pixels ou com lado menor que 50 px;
+- recusa imagem com lado menor que 50 px, com mais de 16 milhões de pixels no
+  cabeçalho ou com mais de 7 milhões a decodificar;
+- JPEG acima de 7 milhões é decodificado já reduzido (alvo de 1500 px); depois de
+  decodificar, o lado maior é limitado a 2000 px. Medido: um WEBP de 4000x4000
+  custava 317 MiB de pico, e a redução antecipada borrava produto com borda grande;
 - respeita a orientação EXIF; transparência vira branco;
 - apara a borda quase branca (diferença de até 8 níveis); imagem toda branca é
   recusada;
