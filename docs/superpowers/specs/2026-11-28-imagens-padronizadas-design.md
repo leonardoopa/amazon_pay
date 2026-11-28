@@ -46,7 +46,7 @@ Base: cópia do banco de produção, 7 dias até 26/11, 2.767 posts enviados.
 
 - Um post atrasar muito ou se perder por causa de imagem.
 - O produto sair cortado.
-- O container do bot (256 MiB) morrer por falta de memória.
+- O container do bot morrer por falta de memória (o limite era 256 MiB).
 
 ## Abordagens consideradas
 
@@ -85,6 +85,7 @@ original. O original sempre está na lista.
 - JPEG acima de 7 milhões é decodificado já reduzido (alvo de 1500 px); depois de
   decodificar, o lado maior é limitado a 2000 px. Medido: um WEBP de 4000x4000
   custava 317 MiB de pico, e a redução antecipada borrava produto com borda grande;
+- acima de 7 milhões, JPEG progressivo ou CMYK é recusado (até 169 MiB de pico);
 - respeita a orientação EXIF; transparência vira branco;
 - apara a borda quase branca (diferença de até 8 níveis); imagem toda branca é
   recusada;
@@ -94,7 +95,8 @@ original. O original sempre está na lista.
 
 `preparar_foto(url, baixar) -> bytes | None`: tenta cada variante, na ordem; a
 primeira que baixa e padroniza vence. Se todas falham, devolve `None`. Nunca
-levanta exceção. `baixar` é `baixar_foto_do_cartao`, que já limita tamanho
+levanta exceção. Passados 12 s da primeira tentativa, não começa outra variante.
+`baixar` é `baixar_foto_do_cartao`, que já limita tamanho
 (5 MB), prazo (10 s) e tipo.
 
 ### Entrega (`delivery/evolution.py`, `send_post`)
@@ -103,6 +105,11 @@ Quando a imagem é URL, a legenda cabe e `IMAGEM_PADRONIZADA` está ligada:
 prepara a foto e envia os bytes. Se o preparo devolve `None`, ou se a Evolution
 recusa o envio dos bytes, segue o caminho de hoje (URL, tentativas, bytes
 originais, texto). Instância desconectada continua subindo como `NotConnected`.
+
+Se o envio dos bytes fica sem resposta (`ReadTimeout`, `ReadError` ou
+`RemoteProtocolError`), o erro sobe sem outra tentativa na mesma chamada. A fila
+tenta de novo mais tarde, então a duplicata continua possível se a Evolution já
+tinha aceitado o envio.
 
 ### Configuração e dependência
 
