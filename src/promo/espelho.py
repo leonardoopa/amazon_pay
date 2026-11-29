@@ -15,7 +15,8 @@ seria deles. Mensagem sem link nenhum tambem nao sai. As duas ficam no log.
 Um espelho pode declarar o encurtador do grupo (`encurtadores`), cuja pagina
 guarda o endereco da loja e a foto da previa, e o convite deles
 (`convite_deles`), que vira o nosso. Foi o que o "Beleza da Luh" pediu em
-29/11/2026.
+29/11/2026. `convite` poe o nosso no fim do texto de quem nao tem convite, e
+`geral_por_hora` manda uma copia da publicacao tambem ao Geral, com cota.
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ from .db import (
     connect,
     create_post,
     get_meta,
+    precos_de_hoje,
+    repetido_hoje,
     set_meta,
 )
 from .models import Offer
@@ -93,6 +96,12 @@ PRODUTO_DO_ML = re.compile(
     r"|www\.mercadolivre\.com\.br/(?:[^?#]*/)?p/MLB(\d{6,}))",
     re.I,
 )
+
+# A copia no Geral entra como um repasse comum: passa pelo teto, pelo intervalo e
+# pela regra de repeticao do Geral, ao contrario do post do espelho.
+PRIORIDADE_NO_GERAL = 1
+# Comeco do ID das paginas da Amazon que nao sao um produto (cupons, selecoes).
+PREFIXO_DE_PAGINA = "pagina-"
 
 DOMINIOS_ML = ("meli.la", "mercadolivre.com.br", "mercadolivre.com")
 DOMINIOS_AMAZON = ("amazon.com.br", "amzn.to", "a.co", "link.amazon", "amzlinks.in")
@@ -221,7 +230,7 @@ def _pagina_da_amazon(url: str, tag: str, titulo: str) -> tuple[Offer, str]:
             "",
         )
     )
-    chave = "pagina-" + hashlib.sha1(limpa.encode()).hexdigest()[:12]
+    chave = PREFIXO_DE_PAGINA + hashlib.sha1(limpa.encode()).hexdigest()[:12]
     offer = Offer("amazon", chave, titulo, 0.0, limpa)
     _registrar_produto(offer)
     return offer, nosso
@@ -336,10 +345,16 @@ def _trocar_links(
     return novo, (anunciados or produtos)[0], fotos[0] if fotos else ""
 
 
-def _enfileirar(conn, offer: Offer, texto: str, foto: str, destino: str) -> None:
+def _preco_do_post(texto: str, offer: Offer) -> tuple[float, float, float]:
+    """(preco, riscado, desconto em %) do que a mensagem deles anuncia."""
     preco, antes = _precos_da_mensagem(INVISIVEIS.sub("", texto))
     preco = preco or offer.price
     desconto = (1 - preco / antes) * 100 if antes > preco > 0 else 0.0
+    return preco, antes or preco, desconto
+
+
+def _enfileirar(conn, offer: Offer, texto: str, foto: str, destino: str) -> None:
+    preco, antes, desconto = _preco_do_post(texto, offer)
     # O que o bot ia mandar deste produto para o mesmo grupo sairia repetido.
     conn.execute(
         "UPDATE posts SET status = 'expired', error = 'substituido pelo espelho' "
@@ -351,7 +366,7 @@ def _enfileirar(conn, offer: Offer, texto: str, foto: str, destino: str) -> None
         conn,
         offer.product_id,
         preco,
-        antes or preco,
+        antes,
         desconto,
         texto,
         foto or None,
@@ -359,6 +374,55 @@ def _enfileirar(conn, offer: Offer, texto: str, foto: str, destino: str) -> None
         grupo_jid=destino,
         prioridade=PRIORIDADE_ESPELHO,
     )
+
+
+def _copias_na_hora(conn, ids: list[int]) -> list[int]:
+    """Das copias anteriores, as que ainda ocupam vaga na cota da hora.
+
+    Copia que expirou, por repeticao ou por envelhecer, devolve a vaga.
+    """
+    if not ids:
+        return []
+    desde = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    marcas = ",".join("?" * len(ids))
+    linhas = conn.execute(
+        f"SELECT id FROM posts WHERE id IN ({marcas}) "
+        "AND status IN ('pending', 'sent') AND created_at >= ?",
+        (*ids, desde),
+    )
+    return [linha[0] for linha in linhas]
+
+
+def _copiar_para_o_geral(
+    conn, grupo: dict, offer: Offer, texto: str, foto: str
+) -> None:
+    """A mesma publicacao tambem no Geral, ate `geral_por_hora` por hora."""
+    cota = int(grupo.get("geral_por_hora") or 0)
+    preco, antes, desconto = _preco_do_post(texto, offer)
+    # Aviso de cupom nao e produto, e sem preco nao ha como saber se repete.
+    if cota <= 0 or preco <= 0 or offer.external_id.startswith(PREFIXO_DE_PAGINA):
+        return
+    if repetido_hoje(precos_de_hoje(conn, ""), offer.product_id, offer.title, preco):
+        return
+    chave = f"espelho_geral:{grupo['jid']}"
+    copias = _copias_na_hora(conn, json.loads(get_meta(conn, chave) or "[]"))
+    if len(copias) >= cota:
+        return
+    copias.append(
+        create_post(
+            conn,
+            offer.product_id,
+            preco,
+            antes,
+            desconto,
+            texto,
+            foto or None,
+            verified=False,
+            grupo_jid="",
+            prioridade=PRIORIDADE_NO_GERAL,
+        )
+    )
+    set_meta(conn, chave, json.dumps(copias))
 
 
 # Mensagens cuja falha ja foi para o log: a releitura de cada minuto nao repete.
@@ -433,6 +497,7 @@ def espelhar() -> int:
 
             with connect() as conn:
                 _enfileirar(conn, offer, novo, foto, grupo["destino"])
+                _copiar_para_o_geral(conn, grupo, offer, novo, foto)
                 set_meta(conn, chave, "enfileirada")
             total += 1
 

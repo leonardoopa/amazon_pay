@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import time
+from datetime import timedelta
 
 import pytest
 from conftest import ContextoDeConexao
 
 from promo import espelho
-from promo.db import PRIORIDADE_ESPELHO, create_post, pending_posts
+from promo.db import PRIORIDADE_ESPELHO, create_post, now, pending_posts
 from promo.sources import grupo_wa
 from promo.sources.grupo_wa import Pista
 
@@ -581,3 +582,155 @@ def test_o_watchlist_real_poe_o_convite_no_maeno():
 
     assert grupos[MAENO_JID]["convite"] is True
     assert "convite" not in grupos[RADAR_JID]
+
+
+LUH_COM_COTA = {**LUH, "geral_por_hora": 3}
+
+
+@pytest.fixture
+def varias(luh, monkeypatch):
+    """Cada link do encurtador leva a um produto proprio, com nome proprio."""
+    _com_opcoes(monkeypatch, LUH_COM_COTA)
+    monkeypatch.setattr(
+        espelho,
+        "_abrir_encurtador",
+        lambda url, proprios: (f"https://meli.la/{url.rstrip('/').rsplit('/')[-1]}", ""),
+    )
+
+    def produto(url):
+        n = url.rsplit("/", 1)[1]
+        return Pista(
+            external_id=f"MLB{n}",
+            titulo=f"Perfume numero {n} marca teste",
+            origem="",
+            url=f"https://www.mercadolivre.com.br/p/MLB{n}",
+        )
+
+    monkeypatch.setattr(espelho, "produto_do_link", produto)
+    return luh
+
+
+def oferta_dela(numero, preco="50,00", id_msg=None):
+    return mensagem(
+        texto=f"Perfume {numero}\npor R$ {preco}\nhttps://promosdele.com/p/{numero}/",
+        id_msg=id_msg or f"M{numero}",
+        foto=False,
+    )
+
+
+def do_geral(estado):
+    return [p for p in posts(estado) if p["grupo_jid"] == ""]
+
+
+def numeros_no_geral(estado):
+    return [p["product_id"][-1] for p in do_geral(estado)]
+
+
+def test_a_copia_no_geral_e_igual_e_vale_como_repasse(varias):
+    varias["mensagens"] = [oferta_dela(1)]
+
+    espelho.espelhar()
+
+    (copia,) = do_geral(varias)
+    (tematico,) = [p for p in posts(varias) if p["grupo_jid"] == MULHERES]
+    for campo in ("copy", "image_url", "price", "product_id"):
+        assert copia[campo] == tematico[campo]
+    assert copia["price"] == 50
+    assert copia["prioridade"] == 1
+    assert tematico["prioridade"] == PRIORIDADE_ESPELHO
+
+
+def test_a_cota_limita_o_geral_e_nao_o_grupo_tematico(varias):
+    varias["mensagens"] = [oferta_dela(n) for n in range(1, 6)]
+
+    espelho.espelhar()
+
+    assert numeros_no_geral(varias) == ["1", "2", "3"]
+    assert len(posts(varias)) - len(do_geral(varias)) == 5
+
+
+def test_vaga_volta_quando_a_copia_expira_ou_envelhece(varias):
+    varias["mensagens"] = [oferta_dela(n) for n in (1, 2, 3)]
+    espelho.espelhar()
+    primeiro, segundo, _ = do_geral(varias)
+    conn = varias["conn"]
+    conn.execute(
+        "UPDATE posts SET status = 'expired' WHERE id = ?", (primeiro["id"],)
+    )
+    velho = (now() - timedelta(minutes=61)).isoformat()
+    conn.execute(
+        "UPDATE posts SET status = 'sent', sent_at = ?, created_at = ? WHERE id = ?",
+        (velho, velho, segundo["id"]),
+    )
+
+    varias["mensagens"] = [oferta_dela(n) for n in (4, 5, 6)]
+    espelho.espelhar()
+
+    assert numeros_no_geral(varias) == ["1", "2", "3", "4", "5"]
+
+
+def test_repetida_no_dia_nao_ocupa_vaga(varias):
+    varias["mensagens"] = [
+        oferta_dela(1, id_msg="A"),
+        oferta_dela(1, id_msg="B"),
+        oferta_dela(1, "40,00", id_msg="C"),
+        oferta_dela(2),
+        oferta_dela(3),
+    ]
+
+    espelho.espelhar()
+
+    assert [(p["product_id"][-1], p["price"]) for p in do_geral(varias)] == [
+        ("1", 50),
+        ("1", 40),
+        ("2", 50),
+    ]
+
+
+def test_o_que_o_bot_ja_tem_na_fila_do_geral_nao_ganha_copia(varias):
+    conn = varias["conn"]
+    conn.execute(
+        "INSERT INTO products (id, source, external_id, title, url, first_seen_at,"
+        " last_seen_at) VALUES ('mercadolivre:MLB1','mercadolivre','MLB1',"
+        "'Perfume numero 1 marca teste','u','x','x')"
+    )
+    create_post(conn, "mercadolivre:MLB1", 45, 45, 0, "do bot", prioridade=1)
+    varias["mensagens"] = [oferta_dela(1)]
+
+    espelho.espelhar()
+
+    assert [p["copy"] for p in do_geral(varias)] == ["do bot"]
+
+
+def test_aviso_de_cupom_nao_vai_ao_geral(luh, monkeypatch):
+    _com_opcoes(monkeypatch, LUH_COM_COTA)
+    luh["pagina"] = ("https://www.amazon.com.br/?linkId=9&tag=pd0-20", "")
+    luh["mensagens"] = [mensagem(texto=f"CUPOM R$ 60 OFF {LINK_DELA}", foto=False)]
+
+    assert espelho.espelhar() == 1
+
+    assert do_geral(luh) == []
+
+
+def test_sem_preco_nao_vai_ao_geral(luh, monkeypatch):
+    _com_opcoes(monkeypatch, LUH_COM_COTA)
+    luh["pagina"] = ("https://www.amazon.com.br/dp/B00LXKZV0U", "")
+    luh["mensagens"] = [mensagem(texto=f"Desodorante {LINK_DELA}", foto=False)]
+
+    assert espelho.espelhar() == 1
+
+    assert do_geral(luh) == []
+
+
+def test_sem_cota_nao_ha_copia(luh):
+    espelho.espelhar()
+
+    assert do_geral(luh) == []
+
+
+def test_o_watchlist_real_alimenta_o_geral():
+    grupos = _watchlist_espelhos()
+
+    assert grupos[MAENO_JID]["geral_por_hora"] == 3
+    assert grupos[LUH_JID]["geral_por_hora"] == 3
+    assert "geral_por_hora" not in grupos[RADAR_JID]
