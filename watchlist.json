@@ -1662,12 +1662,6 @@
       "horas": 3
     },
     {
-      "nome": "#63 MAENO PROMOS | PERFUMES",
-      "jid": "120363407739006870@g.us",
-      "limite": 10,
-      "horas": 3
-    },
-    {
       "nome": "#173 PROMOS RADAR DO HOMEM",
       "jid": "120363433298687964@g.us",
       "limite": 10,
@@ -1676,12 +1670,6 @@
     {
       "nome": "Economi-Z #46",
       "jid": "120363406661631632@g.us",
-      "limite": 10,
-      "horas": 3
-    },
-    {
-      "nome": "BELEZA - PROMOS DA LUH #12",
-      "jid": "120363421236113203@g.us",
       "limite": 10,
       "horas": 3
     },
@@ -1699,12 +1687,29 @@
       "limite": 15
     }
   ],
-  "_comment_grupos_espelho": "Cada publicacao de `jid` sai igual (mesma foto, mesmo texto) no grupo `destino`, com os links trocados pelos nossos e a frente da fila. Sem Gemini. Mensagem com link que nao vira link nosso, ou sem link, nao sai. Ver `promo/espelho.py`.",
+  "_comment_grupos_espelho": "Cada publicacao de `jid` sai igual (mesma foto, mesmo texto) no grupo `destino`, com os links trocados pelos nossos e a frente da fila. Sem Gemini. Mensagem com link que nao vira link nosso, ou sem link, nao sai. `sem_intervalo` faz o espelho sair sem esperar o intervalo do grupo de destino. `encurtadores` sao os dominios do grupo cuja pagina guarda o link da loja e a foto; `convite_deles` sao os enderecos de convite que viram o nosso (GROUP_INVITE_URL). `convite` poe o nosso convite no fim do texto. `geral_por_hora` e quantas copias da publicacao entram tambem no Geral a cada hora, respeitando o teto e a regra de repeticao dele; aviso de cupom e oferta sem preco nao vao. Ver `promo/espelho.py`.",
   "grupos_espelho": [
     {
       "nome": "Radar do Bagg | Curadoria de Ofertas #2",
       "jid": "120363416567666242@g.us",
       "destino": "120363411852739657@g.us"
+    },
+    {
+      "nome": "#63 MAENO PROMOS | PERFUMES",
+      "jid": "120363407739006870@g.us",
+      "destino": "120363410705315454@g.us",
+      "sem_intervalo": true,
+      "convite": true,
+      "geral_por_hora": 3
+    },
+    {
+      "nome": "BELEZA - PROMOS DA LUH #12",
+      "jid": "120363421236113203@g.us",
+      "destino": "120363428560546806@g.us",
+      "sem_intervalo": true,
+      "geral_por_hora": 3,
+      "encurtadores": ["promosdele.com", "promosdaluh.com"],
+      "convite_deles": ["promosdaluh.com/bio"]
     }
   ],
   "_comment_comida_e_bebida": "Comida e bebida que os grupos-fonte postam: pedido do dono em 02/10/2026, depois de uma vodka do xet nao chegar ao grupo. Desde 18/11/2026, por decisao do dono, o repasse que casa aqui vai para o FIM da fila (faixa -1; ate entao era a faixa 2, a primeira): sai com a vaga que sobrar depois do resto do repasse e da nossa medicao. O freio por rodada continua sendo MAX_COMIDA_E_BEBIDA_POR_RODADA. Sao PALAVRAS INTEIRAS do titulo, sem acento e em minusculo, com plural: 'gin' nao pega 'ginastica' e 'mel' nao pega 'melhor'. Termo que cita a bebida sem ser ela (maquina de cafe, taca de vinho, perfume Vodka) fica em nao_e_comida, que vence.",

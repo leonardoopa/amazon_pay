@@ -522,14 +522,92 @@ def test_com_evolution_a_thread_sobe_e_para_com_o_evento(monkeypatch):
     assert not thread.is_alive()
 
 
-def test_o_espelho_passa_na_frente_dos_outros_grupos(banco):
+def test_o_espelho_passa_na_frente_dos_outros_grupos(banco, monkeypatch):
     """O Geral nunca enviou, entao venceria o revezamento por tempo de espera.
     O espelho sai antes mesmo assim -- respeitado o intervalo do grupo dele."""
+    monkeypatch.setattr(pipeline, "destinos_sem_intervalo", lambda: set())
     ja_enviado(banco, "ANTES", MULHERES, ha_segundos=1000)
     geral = enfileirar(banco, "GERAL", idade_min=5.0)
     espelhada = enfileirar(
         banco, "ESPELHO", grupo=MULHERES, prioridade=PRIORIDADE_ESPELHO
     )
+
+    pipeline.drip_once(EntregaFalsa())
+
+    assert status(banco, espelhada) == "sent"
+    assert status(banco, geral) == "pending"
+
+
+# ---------- espelho que sai sem o intervalo do grupo ----------
+
+
+def _mirror_pendente(banco, monkeypatch, livres, ha_segundos=120):
+    monkeypatch.setattr(pipeline, "destinos_sem_intervalo", lambda: set(livres))
+    ja_enviado(banco, "ANTES", MULHERES, ha_segundos=ha_segundos)
+    return enfileirar(
+        banco, "ESPELHO", grupo=MULHERES, prioridade=PRIORIDADE_ESPELHO
+    )
+
+
+def test_espelho_sem_intervalo_nao_espera_o_grupo(banco, monkeypatch):
+    espelhada = _mirror_pendente(banco, monkeypatch, {MULHERES})
+
+    pipeline.drip_once(EntregaFalsa())
+
+    assert status(banco, espelhada) == "sent"
+
+
+def test_espelho_comum_continua_esperando_o_grupo(banco, monkeypatch):
+    espelhada = _mirror_pendente(banco, monkeypatch, set())
+
+    pipeline.drip_once(EntregaFalsa())
+
+    assert status(banco, espelhada) == "pending"
+
+
+def test_o_intervalo_entre_dois_envios_quaisquer_continua(banco, monkeypatch):
+    espelhada = _mirror_pendente(banco, monkeypatch, {MULHERES}, ha_segundos=10)
+
+    pipeline.drip_once(EntregaFalsa())
+
+    assert status(banco, espelhada) == "pending"
+
+
+def test_post_do_bot_no_mesmo_grupo_continua_esperando(banco, monkeypatch):
+    monkeypatch.setattr(pipeline, "destinos_sem_intervalo", lambda: {MULHERES})
+    ja_enviado(banco, "ANTES", MULHERES, ha_segundos=120)
+    do_bot = enfileirar(banco, "BOT", grupo=MULHERES, prioridade=1)
+
+    pipeline.drip_once(EntregaFalsa())
+
+    assert status(banco, do_bot) == "pending"
+
+
+def test_o_watchlist_real_libera_perfumes_e_mulheres():
+    assert pipeline.destinos_sem_intervalo() == {
+        "120363410705315454@g.us",
+        MULHERES,
+    }
+
+
+def test_espelho_sem_intervalo_nao_passa_na_frente_de_quem_espera_mais(
+    banco, monkeypatch
+):
+    """Sem intervalo, ele pode sair a cada envio: se tambem furasse a fila entre
+    os grupos, o Geral e os outros quase nao sairiam."""
+    espelhada = _mirror_pendente(banco, monkeypatch, {MULHERES})
+    geral = enfileirar(banco, "GERAL", idade_min=5.0)
+
+    pipeline.drip_once(EntregaFalsa())
+
+    assert status(banco, geral) == "sent"
+    assert status(banco, espelhada) == "pending"
+
+
+def test_espelho_sem_intervalo_sai_quando_os_outros_nao_podem(banco, monkeypatch):
+    espelhada = _mirror_pendente(banco, monkeypatch, {MULHERES})
+    ja_enviado(banco, "GERAL-ANTES", GERAL, ha_segundos=100)
+    geral = enfileirar(banco, "GERAL", idade_min=5.0)
 
     pipeline.drip_once(EntregaFalsa())
 

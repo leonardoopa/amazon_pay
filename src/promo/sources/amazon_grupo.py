@@ -67,7 +67,8 @@ DOMINIO_AMAZON = re.compile(r"https?://[^/]*\bamazon\.com", re.I)
 
 # "R$ 1.999,99", "R$ 31", "R$ 79,99". O milhar e opcional e o centavo tambem:
 # o xet escreve inteiro ("De R$ 31 por R$ 20") e o Economizei com centavos.
-DINHEIRO = re.compile(r"R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{2})?)")
+# Com ou sem o ponto de milhar: "R$ 1129,00" lido pela metade virava R$ 112.
+DINHEIRO = re.compile(r"R\$\s*((?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d{2})?)")
 
 # "por R$ 45 em 2x", "R$ 45 em 3x sem juros", "2x de R$ 45". O numero de
 # parcelas e capturado porque ele e o que torna o preco verdadeiro.
