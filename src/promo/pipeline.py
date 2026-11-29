@@ -885,6 +885,11 @@ CUPONS_META = "cupons_ml"
 CUPONS_LIDOS_EM = "cupons_ml_lidos_em"
 CUPONS_HORAS = 3.0
 
+# Quando o painel do ML recusa a sessao (login ou captcha), ele descansa. Quem
+# bate ali e o cookie de afiliado, o mesmo que gera os links.
+CUPONS_PAINEL_CAIU_EM = "cupons_ml_painel_caiu_em"
+CUPONS_PAINEL_PAUSA_HORAS = 24.0
+
 # Quantos dias um cupom do Pelando vale, contados da postagem. O site nao
 # publica validade -- a data do slug e quando o usuario postou. Tres dias e a
 # defesa: cupom de la sai de circulacao sozinho em vez de ficar sendo
@@ -920,6 +925,9 @@ def cupons_vigentes(path: Path | None = None) -> list[dict]:
     cupom de campanha do ML sai rapido -- alguns valem so no dia --, e uma
     janela maior publicaria codigo morto por horas.
 
+    O horario e gravado em toda leitura, inclusive na que nao trouxe nada. O
+    painel que recusa a sessao fica `CUPONS_PAINEL_PAUSA_HORAS` sem ser lido.
+
     A ordem das origens e a da confianca. O Pelando e a fonte de volume, mas e
     conteudo de comunidade: o codigo vem de um usuario e a validade e estimada.
     O painel do ML e pouco mas e oficial. O watchlist e o que o dono conferiu
@@ -948,25 +956,34 @@ def cupons_vigentes(path: Path | None = None) -> list[dict]:
                 except Exception as exc:  # noqa: BLE001 - site de terceiro
                     log.warning("Pelando falhou (%s); sigo com as outras fontes.", exc)
 
-                try:
-                    do_ml = enriquecer_com_temas(
-                        buscar(MercadoLivreConfig.load().affiliate_cookie)
-                    )
-                    # O painel manda no empate: mesmo codigo, regra oficial.
-                    codigos_oficiais = {c["code"] for c in do_ml}
-                    lidos = do_ml + [
-                        c for c in lidos if c["code"] not in codigos_oficiais
-                    ]
-                except SessionExpired as exc:
-                    # O cookie cai sozinho de tempos em tempos.
-                    log.warning("Painel de cupons do ML: %s", exc)
-                except Exception as exc:  # noqa: BLE001 - painel nao e contrato
-                    log.warning("Painel de cupons do ML falhou: %s", exc)
+                caiu_ha = hours_since(conn, CUPONS_PAINEL_CAIU_EM)
+                if caiu_ha is None or caiu_ha >= CUPONS_PAINEL_PAUSA_HORAS:
+                    try:
+                        do_ml = enriquecer_com_temas(
+                            buscar(MercadoLivreConfig.load().affiliate_cookie)
+                        )
+                        # O painel manda no empate: mesmo codigo, regra oficial.
+                        codigos_oficiais = {c["code"] for c in do_ml}
+                        lidos = do_ml + [
+                            c for c in lidos if c["code"] not in codigos_oficiais
+                        ]
+                    except SessionExpired as exc:
+                        # O cookie cai sozinho de tempos em tempos.
+                        log.warning(
+                            "Painel de cupons do ML: %s Nova tentativa em %g h.",
+                            exc,
+                            CUPONS_PAINEL_PAUSA_HORAS,
+                        )
+                        set_meta(conn, CUPONS_PAINEL_CAIU_EM, now().isoformat())
+                    except Exception as exc:  # noqa: BLE001 - painel nao e contrato
+                        log.warning("Painel de cupons do ML falhou: %s", exc)
 
+                # Fora do `if`: sem cupom, o horario parado fazia cada chamada
+                # ler tudo de novo. Ver `test_cupons_sem_insistir`.
+                set_meta(conn, CUPONS_LIDOS_EM, now().isoformat())
                 if lidos:
                     do_painel = lidos
                     set_meta(conn, CUPONS_META, json.dumps(do_painel))
-                    set_meta(conn, CUPONS_LIDOS_EM, now().isoformat())
                 else:
                     do_painel = json.loads(guardados) if guardados else []
             elif guardados:
