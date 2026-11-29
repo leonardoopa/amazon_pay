@@ -15,21 +15,22 @@
 #
 #   ln -s docker-compose.vps-2gb.yml docker-compose.override.yml
 #
-# Orcamento com 2048 MB: ~300 MB de Ubuntu e do daemon do Docker, 1488 MB de
-# teto somado aqui, ~260 MB de folga para page cache. O swap do vps-setup.sh
-# cobre o pico do build.
+# Orcamento com 2048 MB: ~300 MB de Ubuntu e do daemon do Docker, 1600 MB de
+# teto somado aqui (sem o assistente), ~150 MB de folga para page cache. O swap
+# do vps-setup.sh cobre o pico do build.
 
 services:
   amazon_pay:
-    # O bot e httpx e SQLite -- o pico dele e a resposta da coleta em memoria,
-    # nao o processo em regime.
-    mem_limit: 256m
+    # O bot e httpx e SQLite, e em regime pede pouco. Os picos sao a resposta da
+    # coleta em memoria e o tratamento da foto antes do envio, que passa de
+    # 40 MiB -- por isso 320 MB, e nao os 256 de antes.
+    mem_limit: 320m
     memswap_limit: 512m
 
   assistente:
     # Python, FastAPI, o cliente do Gemini e numpy partem de ~100 MB; a matriz
     # de 12 mil vetores de 256 dimensoes soma ~12 MB. Com ele ligado a soma dos
-    # tetos vai a 1696 MB -- e teto, nao reserva: em 18/11/2026 os cinco
+    # tetos vai a 1760 MB -- e teto, nao reserva: em 18/11/2026 os cinco
     # containers somavam ~710 MB em uso.
     mem_limit: 160m
     memswap_limit: 256m
@@ -91,6 +92,6 @@ services:
     # o teto de 48 MB que estava aqui deixava 20% de folga, e o primeiro pico
     # de trafego (ou a emissao do certificado, quando entrar o dominio) mataria
     # o unico servico exposto a internet. 96 MB da margem sem pesar: mesmo com
-    # ele, a soma dos tetos fica em 1536 MB dos 1963 MB da maquina.
+    # ele, a soma dos tetos fica em 1600 MB dos 1963 MB da maquina.
     mem_limit: 96m
     memswap_limit: 160m
