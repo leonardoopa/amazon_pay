@@ -265,6 +265,7 @@ class Copywriter:
         if not text:
             # Acontece quando o filtro de seguranca corta a resposta inteira.
             raise RuntimeError("Gemini devolveu resposta vazia")
+        text = _so_ate_o_link(text, link)
 
         _reject_unfounded_claims(text, scored)
         _reject_preco_de_cupom_solto(text, coupon, preco_com_cupom)
@@ -370,6 +371,39 @@ def _retry_delay(exc: Exception) -> float | None:
         return None
     espera = float(achado.group(1)) + 1  # folga: o servidor conta o segundo em curso
     return espera if espera <= MAX_RETRY_WAIT else None
+
+
+# Endereco que o modelo copia ou inventa: com protocolo, com "www." ou os de
+# convite, que saem sem protocolo nenhum.
+ENDERECO = re.compile(
+    r"https?://|www\.|\b(?:t\.me|wa\.me|chat\.whatsapp\.com|whatsapp\.com/channel)/",
+    re.I,
+)
+
+
+def _so_ate_o_link(text: str, link: str) -> str:
+    """O texto do modelo cortado na linha do nosso link, sem endereco alheio.
+
+    Nada que ele escreva depois do link e nosso: a divulgacao e o convite sao
+    postos por codigo. Medido em 29/11/2026: 1.051 de 1.354 posts da Amazon em
+    30 dias tinham linha a mais ali, e alguns convidavam para outro grupo com um
+    endereco inventado. Se um endereco saiu e o nosso nao esta no texto, o
+    modelo trocou o link: levanta, e quem chama usa o texto padrao.
+    """
+    linhas: list[str] = []
+    tirou = False
+    for linha in text.splitlines():
+        if link in linha:
+            linhas.append(linha)
+            break
+        if ENDERECO.search(linha):
+            tirou = True
+        else:
+            linhas.append(linha)
+    else:
+        if tirou:
+            raise RuntimeError("Gemini devolveu o post sem o nosso link")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(linhas)).strip()
 
 
 def _reject_truncated(response) -> None:
@@ -646,6 +680,13 @@ def _facts(
     if not sem_divulgacao(offer.source):
         facts.append(
             f"Divulgacao obrigatoria (copie literalmente): {disclosure_for(offer.source)}"
+        )
+    else:
+        # Dizer que nao ha: o prompt pede uma divulgacao, e sem esta linha o
+        # modelo criava a dele, as vezes convidando para outro grupo.
+        facts.append(
+            "Divulgacao: NAO ha. O post TERMINA na URL: NAO escreva nenhuma "
+            "linha depois dela, nem convite, nem outro endereco."
         )
     return "\n".join(facts)
 
