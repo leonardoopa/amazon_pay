@@ -3371,8 +3371,8 @@ def _tirar_repetidos(conn) -> None:
 def drip_once(delivery=None) -> str:
     """Envia no maximo UM post, se o ritmo deixar. Devolve o que aconteceu.
 
-    A vez e do espelho, e depois de quem esta ha mais tempo sem sair, entre os
-    grupos que podem receber agora. Dentro de cada grupo vale a ordem da fila:
+    A vez e do espelho que respeita o intervalo do grupo, e depois de quem esta
+    ha mais tempo sem sair, entre os grupos que podem receber agora. Dentro de cada grupo vale a ordem da fila:
     prioridade e depois chegada, entao o repasse de outro grupo sai na frente, e a comida e
     a fonte prioritaria por ultimo (ver `_prioridade_do_post`).
 
@@ -3423,13 +3423,17 @@ def drip_once(delivery=None) -> str:
                     if vagas is not None and vagas <= 0:
                         continue
                 espera = float("inf") if do_grupo is None else do_grupo
-                elegiveis.append(((espelhada, espera), linha))
+                # Quem sai sem intervalo nao fura tambem a fila entre os grupos:
+                # concorreria a todo envio e o Geral e os outros quase nao
+                # sairiam. Ele fica com as vagas que sobram, por tempo de espera.
+                fura = espelhada and jid not in livres
+                elegiveis.append(((fura, espera), linha))
 
         if not elegiveis:
             return NADA
 
-        # O espelho passa na frente dos outros grupos tambem. Fora ele, sai
-        # quem esta ha mais tempo sem sair. Empate (varios nunca enviaram) fica
+        # O espelho que respeita o intervalo do grupo passa na frente dos outros
+        # grupos tambem. Fora ele, sai quem esta ha mais tempo sem sair. Empate (varios nunca enviaram) fica
         # com a ordem de insercao: a do `pending_posts`, prioridade primeiro.
         elegiveis.sort(key=lambda par: par[0], reverse=True)
         linha = elegiveis[0][1]

@@ -55,7 +55,12 @@ from .db import (
 from .models import Offer
 from .pipeline import em_horario_silencioso
 from .sources.affiliate import resolve_affiliate_link
-from .sources.amazon_grupo import _precos_da_mensagem, asin_do_link
+from .sources.amazon_grupo import (
+    DINHEIRO,
+    _para_float,
+    _precos_da_mensagem,
+    asin_do_link,
+)
 from .sources.amazon_link import PRODUTO, link_de_afiliado
 from .sources.grupo_wa import (
     _texto_da_mensagem,
@@ -81,10 +86,23 @@ SOBRA = ".,;:!?)]}\"'*_~`"
 # Marcas invisiveis que alguns grupos poem no meio do texto. Saem so da leitura
 # do preco e do nome; o texto publicado continua como veio.
 INVISIVEIS = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff]")
-# A pagina do encurtador: o botao "Ir para a oferta" e a foto da previa.
+# O preco anunciado e o que vem depois do "por": valor de cupom, compra minima e
+# teto de desconto aparecem na mesma mensagem.
+PRECO_ANUNCIADO = re.compile(
+    r"\bpor\b(?:\W|apenas|somente|s[oó]\b){0,12}" + DINHEIRO.pattern, re.I
+)
+PRECO_RISCADO = re.compile(r"\bde\b\W{0,6}" + DINHEIRO.pattern, re.I)
+# Logo depois do valor: parcela ou desconto, e nao o preco.
+PARCELA_DEPOIS = re.compile(r"^\W*(?:em\s+)?\d{1,2}\s*x\b", re.I)
+DESCONTO_DEPOIS = re.compile(r"^\W*off\b", re.I)
+CUPOM_OU_PARCELA = re.compile(r"cupo(?:m|ns)|\boff\b|desconto|\b\d{1,2}\s*x\b", re.I)
+# A pagina do encurtador: o botao "Ir para a oferta", o nome e a foto da previa.
 DESTINO_DA_PAGINA = re.compile(r'<a\s[^>]*?href="(https?://[^"]+)"', re.I)
 FOTO_DA_PAGINA = re.compile(
-    r'<meta\s+property="og:image"\s+content="(https?://[^"]+)"', re.I
+    r'<meta\s+property="og:image"\s+content="(https://[^"]+)"', re.I
+)
+NOME_DA_PAGINA = re.compile(
+    r'<meta\s+property="og:title"\s+content="([^"]+)"', re.I
 )
 # O que diz O QUE abrir numa pagina da Amazon. O resto da query e rastreio e
 # comissao de quem publicou.
@@ -186,10 +204,16 @@ def _sem_www(url: str) -> str:
     return host + partes.path.rstrip("/")
 
 
-def _abrir_encurtador(url: str, proprios: list[str]) -> tuple[str, str]:
-    """(endereco da loja, foto da previa) por tras do encurtador deles.
+def _da_pagina(padrao: re.Pattern, pagina: str) -> str:
+    achado = padrao.search(pagina)
+    return html.unescape(achado.group(1)).strip() if achado else ""
 
-    So pede paginas do proprio encurtador: a loja nao e visitada aqui.
+
+def _abrir_encurtador(url: str, proprios: list[str]) -> tuple[str, str, str]:
+    """(endereco da loja, foto da previa, nome) por tras do encurtador deles.
+
+    So pede paginas do proprio encurtador: a loja nao e visitada aqui. A foto
+    tambem so vale se for dele e por https, porque quem a busca depois somos nos.
     """
     atual = _completa(url)
     try:
@@ -200,14 +224,17 @@ def _abrir_encurtador(url: str, proprios: list[str]) -> tuple[str, str]:
                 if resposta.is_redirect and salto:
                     atual = urljoin(atual, salto)
                     if not _e_de(_host(atual), tuple(proprios)):
-                        return atual, ""
+                        return atual, "", ""
                     continue
                 resposta.raise_for_status()
-                foto = FOTO_DA_PAGINA.search(resposta.text)
+                foto = _da_pagina(FOTO_DA_PAGINA, resposta.text)
+                if foto and not _e_de(_host(foto), tuple(proprios)):
+                    foto = ""
                 for achado in DESTINO_DA_PAGINA.finditer(resposta.text):
                     destino = html.unescape(achado.group(1))
                     if not _e_de(_host(destino), tuple(proprios)):
-                        return destino, html.unescape(foto.group(1)) if foto else ""
+                        nome = _da_pagina(NOME_DA_PAGINA, resposta.text)
+                        return destino, foto, nome
                 break
     except httpx.HTTPError as exc:
         raise _Depois(f"nao abri {url}: {exc}") from exc
@@ -327,8 +354,12 @@ def _trocar_links(
                 raise _Nunca("sem convite nosso para o lugar do deles")
             return convite + sobra
         if proprios and _e_de(_host(url), proprios):
-            destino, foto = _abrir_encurtador(url, list(proprios))
-            offer, nosso = _nosso_link(destino, builder, titulo, do_encurtador=True)
+            destino, foto, nome = _abrir_encurtador(url, list(proprios))
+            # O nome da pagina e o do produto; a primeira linha da mensagem
+            # costuma ser a mesma chamada em produtos diferentes.
+            offer, nosso = _nosso_link(
+                destino, builder, nome or titulo, do_encurtador=True
+            )
             anunciados.append(offer)
             if foto:
                 fotos.append(foto)
@@ -345,9 +376,26 @@ def _trocar_links(
     return novo, (anunciados or produtos)[0], fotos[0] if fotos else ""
 
 
+def _precos_anunciados(texto: str) -> tuple[float, float]:
+    """(preco, riscado) da mensagem. (0, 0) quando nao ha um preco claro."""
+    for achado in PRECO_ANUNCIADO.finditer(texto):
+        depois = texto[achado.end() : achado.end() + 14]
+        if DESCONTO_DEPOIS.match(depois):
+            continue
+        if PARCELA_DEPOIS.match(depois):
+            return 0.0, 0.0
+        preco = _para_float(achado.group(1))
+        riscados = PRECO_RISCADO.findall(texto[: achado.start()])
+        antes = _para_float(riscados[-1]) if riscados else 0.0
+        return preco, antes if antes > preco else 0.0
+    if CUPOM_OU_PARCELA.search(texto):
+        return 0.0, 0.0
+    return _precos_da_mensagem(texto)
+
+
 def _preco_do_post(texto: str, offer: Offer) -> tuple[float, float, float]:
     """(preco, riscado, desconto em %) do que a mensagem deles anuncia."""
-    preco, antes = _precos_da_mensagem(INVISIVEIS.sub("", texto))
+    preco, antes = _precos_anunciados(INVISIVEIS.sub("", texto))
     preco = preco or offer.price
     desconto = (1 - preco / antes) * 100 if antes > preco > 0 else 0.0
     return preco, antes or preco, desconto

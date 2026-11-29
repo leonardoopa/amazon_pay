@@ -349,7 +349,7 @@ def luh(cenario, monkeypatch):
     monkeypatch.setattr(espelho, "load_espelhos", lambda: [LUH])
     monkeypatch.setattr(espelho, "amazon_partner_tag", lambda: "nossa-20")
     cenario["mensagens"] = [mensagem(texto=TEXTO_LUH, foto=False)]
-    cenario["pagina"] = ("https://meli.la/2Wv92Gq", FOTO_DELA)
+    cenario["pagina"] = ("https://meli.la/2Wv92Gq", FOTO_DELA, "Floratta 75ml")
     monkeypatch.setattr(
         espelho, "_abrir_encurtador", lambda url, proprios: cenario["pagina"]
     )
@@ -382,7 +382,11 @@ def test_sem_o_convite_dela_o_nosso_entra_no_fim(luh):
 
 
 def test_cupom_da_amazon_sai_para_a_mesma_pagina_com_a_nossa_tag(luh):
-    luh["pagina"] = ("https://www.amazon.com.br/?linkId=9a&tag=pd0-20", FOTO_DELA)
+    luh["pagina"] = (
+        "https://www.amazon.com.br/?linkId=9a&tag=pd0-20",
+        FOTO_DELA,
+        "CUPONS Amazon",
+    )
 
     assert espelho.espelhar() == 1
 
@@ -392,7 +396,7 @@ def test_cupom_da_amazon_sai_para_a_mesma_pagina_com_a_nossa_tag(luh):
 
 
 def test_produto_da_amazon_pelo_encurtador_leva_a_nossa_tag(luh):
-    luh["pagina"] = ("https://www.amazon.com.br/dp/B00LXKZV0U?tag=pd0-20", "")
+    luh["pagina"] = ("https://www.amazon.com.br/dp/B00LXKZV0U?tag=pd0-20", "", "")
 
     assert espelho.espelhar() == 1
 
@@ -403,7 +407,7 @@ def test_produto_da_amazon_pelo_encurtador_leva_a_nossa_tag(luh):
 
 
 def test_loja_sem_afiliado_nosso_nao_sai(luh):
-    luh["pagina"] = ("https://blz.to/abc", FOTO_DELA)
+    luh["pagina"] = ("https://blz.to/abc", FOTO_DELA, "")
 
     assert espelho.espelhar() == 0
     assert posts(luh) == []
@@ -458,7 +462,8 @@ def _abrir(caminho="/p/a/"):
 
 def test_a_pagina_do_encurtador_entrega_a_loja_e_a_foto(monkeypatch):
     html = (
-        '<head><meta property="og:image" '
+        '<head><meta property="og:title" content="Floratta 75ml &amp; Brinde">'
+        '<meta property="og:image" '
         'content="https://promosdele.com/p/a/og-image?m=luh&amp;a=b"></head>'
         '<body><p><a href="https://www.amazon.com.br/?linkId=9&amp;tag=x-20" '
         'style="c">Ir para a oferta</a></p></body>'
@@ -468,6 +473,7 @@ def test_a_pagina_do_encurtador_entrega_a_loja_e_a_foto(monkeypatch):
     assert _abrir() == (
         "https://www.amazon.com.br/?linkId=9&tag=x-20",
         "https://promosdele.com/p/a/og-image?m=luh&a=b",
+        "Floratta 75ml & Brinde",
     )
 
 
@@ -481,7 +487,7 @@ def test_redirecionamento_interno_e_seguido_e_o_externo_e_o_destino(monkeypatch)
         },
     )
 
-    assert _abrir("/p/a") == ("https://meli.la/x", "")
+    assert _abrir("/p/a") == ("https://meli.la/x", "", "")
 
 
 @pytest.mark.parametrize("status", [200, 503])
@@ -510,7 +516,7 @@ def test_link_direto_de_produto_do_ml_nao_precisa_abrir_a_pagina(luh, monkeypatc
     entrega ao servidor. O ID ja esta no endereco, e o Link Builder so precisa
     dele."""
     base = "https://produto.mercadolivre.com.br/MLB-3489292689-perfume-versace-_JM"
-    luh["pagina"] = (f"{base}?matt_tool=1&matt_word=deles", FOTO_DELA)
+    luh["pagina"] = (f"{base}?matt_tool=1&matt_word=deles", FOTO_DELA, "")
     monkeypatch.setattr(
         espelho, "produto_do_link", lambda url: pytest.fail("abriu a pagina")
     )
@@ -594,7 +600,11 @@ def varias(luh, monkeypatch):
     monkeypatch.setattr(
         espelho,
         "_abrir_encurtador",
-        lambda url, proprios: (f"https://meli.la/{url.rstrip('/').rsplit('/')[-1]}", ""),
+        lambda url, proprios: (
+            f"https://meli.la/{url.rstrip('/').rsplit('/')[-1]}",
+            "",
+            "",
+        ),
     )
 
     def produto(url):
@@ -704,7 +714,7 @@ def test_o_que_o_bot_ja_tem_na_fila_do_geral_nao_ganha_copia(varias):
 
 def test_aviso_de_cupom_nao_vai_ao_geral(luh, monkeypatch):
     _com_opcoes(monkeypatch, LUH_COM_COTA)
-    luh["pagina"] = ("https://www.amazon.com.br/?linkId=9&tag=pd0-20", "")
+    luh["pagina"] = ("https://www.amazon.com.br/?linkId=9&tag=pd0-20", "", "")
     luh["mensagens"] = [mensagem(texto=f"CUPOM R$ 60 OFF {LINK_DELA}", foto=False)]
 
     assert espelho.espelhar() == 1
@@ -714,7 +724,7 @@ def test_aviso_de_cupom_nao_vai_ao_geral(luh, monkeypatch):
 
 def test_sem_preco_nao_vai_ao_geral(luh, monkeypatch):
     _com_opcoes(monkeypatch, LUH_COM_COTA)
-    luh["pagina"] = ("https://www.amazon.com.br/dp/B00LXKZV0U", "")
+    luh["pagina"] = ("https://www.amazon.com.br/dp/B00LXKZV0U", "", "")
     luh["mensagens"] = [mensagem(texto=f"Desodorante {LINK_DELA}", foto=False)]
 
     assert espelho.espelhar() == 1
@@ -734,3 +744,80 @@ def test_o_watchlist_real_alimenta_o_geral():
     assert grupos[MAENO_JID]["geral_por_hora"] == 3
     assert grupos[LUH_JID]["geral_por_hora"] == 3
     assert "geral_por_hora" not in grupos[RADAR_JID]
+
+
+# ---------- achados da revisao ----------
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [
+        ("Cupom R$ 20 OFF\npor R$ 95,00", (95.0, 0.0)),
+        ("~de R$ 120,00~\nGanhe R$ 20 com cupom\n💸por R$ 95,00 🔥", (95.0, 120.0)),
+        (
+            "+15% OFF acima de R$ 49,90 (max. R$ 20)\n~de R$ 59,49~\n"
+            "por R$ 31,34 no limite de R$ 500",
+            (31.34, 59.49),
+        ),
+        ("De: ~R$ 141~\n🔥 Por: *R$ 79*", (79.0, 141.0)),
+        ("por apenas R$ 45", (45.0, 0.0)),
+        ("Tenis R$ 99", (99.0, 0.0)),
+        # Sem um preco claro, melhor nao adivinhar.
+        ("de R$ 129 por R$ 45 em 2x", (0.0, 0.0)),
+        ("R$ 20 OFF em R$ 95 com o cupom", (0.0, 0.0)),
+    ],
+)
+def test_o_preco_e_o_anunciado_e_nao_o_valor_do_cupom(texto, esperado):
+    assert espelho._precos_anunciados(texto) == esperado
+
+
+def test_o_nome_do_produto_vem_da_pagina_e_nao_da_chamada(luh, monkeypatch):
+    """A Luh abre com a mesma chamada em produtos diferentes: como nome, ela
+    faria um passar por repeticao do outro no Geral."""
+    _com_opcoes(monkeypatch, LUH_COM_COTA)
+    paginas = {
+        "1": ("https://www.amazon.com.br/dp/B000000001", "", "Perfume Um Marca A 50ml"),
+        "2": ("https://www.amazon.com.br/dp/B000000002", "", "Creme Dois Marca B 90g"),
+    }
+    monkeypatch.setattr(
+        espelho,
+        "_abrir_encurtador",
+        lambda url, proprios: paginas[url.rstrip("/").rsplit("/")[-1]],
+    )
+    luh["mensagens"] = [
+        mensagem(
+            texto="🚨 CORRE QUE ESGOTA RAPIDO! 🚨\npor R$ 50,00\n"
+            f"https://promosdele.com/p/{n}/",
+            id_msg=f"M{n}",
+            foto=False,
+        )
+        for n in paginas
+    ]
+
+    espelho.espelhar()
+
+    assert len(do_geral(luh)) == 2
+    nomes = luh["conn"].execute("SELECT title FROM products ORDER BY id").fetchall()
+    assert [n[0] for n in nomes] == [
+        "Perfume Um Marca A 50ml",
+        "Creme Dois Marca B 90g",
+    ]
+
+
+@pytest.mark.parametrize(
+    "foto",
+    [
+        "http://promosdele.com/p/a/og-image",
+        "https://evolution:8080/instance",
+        "https://promosdele.com.golpe.com/x.jpg",
+    ],
+)
+def test_foto_fora_do_encurtador_ou_sem_https_fica_de_fora(monkeypatch, foto):
+    """O endereco vem da pagina de terceiros e quem busca a foto somos nos."""
+    html = (
+        f'<head><meta property="og:image" content="{foto}"></head>'
+        '<body><a href="https://meli.la/x">Ir</a></body>'
+    )
+    _paginas(monkeypatch, {"/p/a/": grupo_wa.httpx.Response(200, text=html)})
+
+    assert _abrir() == ("https://meli.la/x", "", "")

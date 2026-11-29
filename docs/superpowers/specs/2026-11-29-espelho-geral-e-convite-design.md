@@ -63,6 +63,14 @@ já saíram. Cópia descartada por repetição ou por envelhecer devolve a vaga.
 - Os tetos de envio ficam como estão. Para o Geral mandar mais, o dono sobe
   `MAX_DO_GERAL_POR_HORA` no `.env` da VPS.
 
+## Ajustes da revisão
+
+- Os espelhos sem intervalo (Maeno e Luh) não passam na frente dos outros grupos: saem por
+  tempo de espera, nas vagas que sobram. Sem isso o Geral e os demais quase não sairiam.
+- O preço do post é o que vem depois de "por"; valor de cupom e parcela não contam.
+- O nome do produto da Luh vem da página do encurtador dela, e a foto só vale se for do
+  próprio encurtador, por https.
+
 ## Efeitos esperados (estimativa)
 
 - Até 6 das 11 vagas por hora do Geral passam a ser do Maeno e da Luh.
