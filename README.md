@@ -440,6 +440,20 @@ Neste backend não existe janela de 24h — ela é regra da Cloud API da Meta, e
 Baileys não passa por ela. A fila só acumula por erro de rede ou instância
 caída (`NotConnected`, que o log identifica pedindo `wa-connect`).
 
+## Fotos dos produtos
+
+Só no backend `evolution`. A foto que chega como URL é baixada pelo bot, na
+maior versão conhecida na loja, e vai para o grupo como JPEG de 1080x1080, com
+fundo branco e o produto inteiro e centralizado, sem texto nem marca. Nada é
+gravado em disco.
+
+Não mudam: a foto copiada de um grupo (arquivo local), que vai como veio; o
+backend `cloud`; os cartões do assistente no privado; e o site.
+
+Se o tratamento falhar, ou a Evolution recusar a foto tratada, o post segue o
+caminho antigo, pela URL. Para desligar, ponha `IMAGEM_PADRONIZADA=false` no
+`.env` (`0` e `no` também valem) e recrie o container.
+
 ## Janela de 24 horas do WhatsApp
 
 Só vale no backend `cloud`.

@@ -155,8 +155,8 @@ segundo passo. Confira que pegou:
 docker compose config | grep -E 'mem_limit|workers'
 ```
 
-Orçamento com 2048 MB: ~300 MB de Ubuntu e do daemon do Docker, 1488 MB de
-teto somado, ~260 MB de folga para page cache.
+Orçamento com 2048 MB: ~300 MB de Ubuntu e do daemon do Docker, 1600 MB de
+teto somado (sem o assistente), ~150 MB de folga para page cache.
 
 **Builde com os serviços parados.** Em 2 GB o pico do build concorre com os
 containers em pé:
@@ -174,7 +174,7 @@ docker stats --no-stream
 Se algum container aparecer com `MEM %` perto de 100, ou o `docker compose ps`
 mostrar reinício repetido, o teto daquele serviço ficou curto — suba o
 `mem_limit` dele no `docker-compose.vps-2gb.yml` e desça outro, mantendo a soma
-abaixo de 1500 MB.
+em até 1600 MB.
 
 ## 2. Clonar e configurar
 

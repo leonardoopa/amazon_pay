@@ -24,6 +24,9 @@ import time
 
 import httpx
 
+from ..config import imagem_padronizada
+from ..imagem import preparar_foto
+
 log = logging.getLogger("promo")
 
 # Mesmo teto da Cloud API. O WhatsApp corta legenda de imagem por volta disso
@@ -365,6 +368,16 @@ class Evolution:
         `to` e o JID do grupo de destino. Vazio ou None usa o do .env, que era
         o unico destino ate 09/09/2026 -- e continua sendo o do Geral.
 
+        Foto que chega como URL sai padronizada (ver `promo.imagem`), baixada e
+        enviada em bytes por nos. Se o preparo nao der foto, ou a Evolution
+        recusar os bytes, segue o envio pela URL. `IMAGEM_PADRONIZADA=false`
+        pula esse passo. Arquivo local vai sempre como esta. Se o envio dos
+        bytes tratados fica sem resposta (`httpx.ReadTimeout`, `httpx.ReadError`
+        ou `httpx.RemoteProtocolError`), o erro sobe sem outra tentativa nesta
+        chamada. Isso nao afasta a duplicata: a fila conta a tentativa como falha
+        e tenta de novo mais tarde (no maximo `MAX_SEND_ATTEMPTS` no total), e o
+        post ainda sai duas vezes se a Evolution ja tinha aceitado o envio.
+
         Repare no que NAO tem aqui: janela de 24h. Ela e uma regra da Cloud API
         da Meta, e a Evolution nao passa por ela -- entao o pipeline nunca vai
         ver WindowClosed neste backend, e a fila so acumula por erro de rede ou
@@ -384,6 +397,28 @@ class Evolution:
             return self.send_text(text, to)
 
         if image_url and len(text) <= CAPTION_LIMIT:
+            if imagem_padronizada():
+                foto = preparar_foto(image_url, baixar_foto_do_cartao)
+                if foto is not None:
+                    try:
+                        return self._enviar_bytes(foto, text, to)
+                    except NotConnected:
+                        raise
+                    except (
+                        httpx.ReadTimeout,
+                        httpx.ReadError,
+                        httpx.RemoteProtocolError,
+                    ):
+                        # O pedido saiu e a resposta nao veio: a Evolution pode
+                        # ja ter aceitado a mensagem. Subir o erro so evita outra
+                        # tentativa nesta chamada (pela URL ou em texto). A fila
+                        # conta a falha e tenta de novo mais tarde, no maximo
+                        # MAX_SEND_ATTEMPTS vezes, entao a duplicata ainda e
+                        # possivel.
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - segue pela URL
+                        log.warning("Envio da foto padronizada falhou: %s", exc)
+
             # Tres tentativas, com espera crescente entre elas.
             #
             # Quem baixa a foto e a Evolution, do lado dela, e a falha vista em
