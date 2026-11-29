@@ -302,6 +302,7 @@ def test_o_que_casa_a_prioridade_do_geral_sai_no_geral(monkeypatch):
 
     monkeypatch.setattr(pipeline, "products_in_cooldown", lambda conn, **k: set())
     monkeypatch.setattr(pipeline, "titulos_recentes", lambda conn, m, j: [])
+    monkeypatch.setattr(pipeline, "precos_de_hoje", lambda conn, j: {})
 
     temas = pipeline.load_priority()
 
@@ -316,6 +317,7 @@ def test_o_que_nao_casa_a_prioridade_fica_so_no_grupo(monkeypatch):
 
     monkeypatch.setattr(pipeline, "products_in_cooldown", lambda conn, **k: set())
     monkeypatch.setattr(pipeline, "titulos_recentes", lambda conn, m, j: [])
+    monkeypatch.setattr(pipeline, "precos_de_hoje", lambda conn, j: {})
 
     temas = pipeline.load_priority()
 
@@ -334,6 +336,7 @@ def test_o_cooldown_do_geral_continua_valendo(monkeypatch):
         pipeline, "products_in_cooldown", lambda conn, **k: {alvo.offer.product_id}
     )
     monkeypatch.setattr(pipeline, "titulos_recentes", lambda conn, m, j: [])
+    monkeypatch.setattr(pipeline, "precos_de_hoje", lambda conn, j: {})
 
     assert not pipeline._cabe_no_geral(alvo, pipeline.load_priority())
 
@@ -349,6 +352,7 @@ def test_o_mesmo_nome_recente_no_geral_tambem_barra(monkeypatch):
         "titulos_recentes",
         lambda conn, m, j: ["Tenis Nike Revolution 7 Masculino Corrida Preto"],
     )
+    monkeypatch.setattr(pipeline, "precos_de_hoje", lambda conn, j: {})
 
     alvo = scored_de("Tenis Nike Revolution 7 Corrida Masculino")
 

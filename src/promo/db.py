@@ -107,6 +107,9 @@ CREATE INDEX IF NOT EXISTS idx_price_history_product
     ON price_history(product_id, observed_on DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_product
     ON posts(product_id, created_at DESC);
+-- A fila e o que saiu hoje, consultados a cada envio e a cada rodada.
+CREATE INDEX IF NOT EXISTS idx_posts_status
+    ON posts(status, sent_at);
 """
 
 # Colunas acrescentadas depois do schema original. O CREATE TABLE IF NOT EXISTS
@@ -946,6 +949,158 @@ def products_in_cooldown(
         (grupo_jid, limite),
     ).fetchall()
     return {row["product_id"] for row in rows}
+
+
+# ---------- repeticao no mesmo grupo, no mesmo dia ----------
+#
+# Regra do dono em 29/11/2026: um grupo nao recebe a mesma publicacao duas vezes
+# no dia. O mesmo produto so volta ao mesmo grupo se estiver mais barato; grupos
+# diferentes nao contam entre si. O espelho copia tudo o que o grupo dele
+# postar, mas o que ele publica conta contra o que o bot mandaria.
+
+# Abaixo disto o titulo e generico demais para dizer que e o mesmo produto.
+_PALAVRAS_PARA_COMPARAR = 4
+# Texto de anuncio que ja foi lido como titulo de produtos diferentes.
+_NAO_E_TITULO = ("vendido e entregue",)
+# Folga de arredondamento: diferenca menor que meio centavo e o mesmo preco.
+_MEIO_CENTAVO = 0.005
+
+
+def chave_do_titulo(titulo: str) -> str:
+    """O titulo sem preco, acento e pontuacao, para achar o mesmo produto em
+    outro anuncio. Vazio quando o titulo nao serve para isso.
+
+    Compara por igualdade, e nao por semelhanca como `mesmo_produto`: aqui o
+    erro de juntar dois modelos tira uma oferta do grupo.
+    """
+    sem_acento = unicodedata.normalize("NFKD", (titulo or "").lower())
+    sem_acento = sem_acento.encode("ascii", "ignore").decode()
+    palavras = re.findall(r"[a-z0-9]+", re.sub(r"r\$\s*[\d.,]+", " ", sem_acento))
+    chave = " ".join(palavras)
+    if len(palavras) < _PALAVRAS_PARA_COMPARAR:
+        return ""
+    return "" if any(trecho in chave for trecho in _NAO_E_TITULO) else chave
+
+
+def inicio_do_dia() -> str:
+    """A meia-noite de hoje no horario local, no formato gravado no banco."""
+    meia_noite = now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    return _iso(meia_noite.astimezone(UTC))
+
+
+def _chaves(product_id: str, titulo: str) -> list[tuple[str, str]]:
+    """Por onde dois posts sao o mesmo produto: o anuncio ou o titulo."""
+    nome = chave_do_titulo(titulo)
+    return [("id", product_id)] + ([("titulo", nome)] if nome else [])
+
+
+_POSTS_COM_TITULO = (
+    "SELECT po.id, po.price, po.grupo_jid, po.prioridade, po.product_id, "
+    "COALESCE(p.title, '') AS title "
+    "FROM posts po LEFT JOIN products p ON p.id = po.product_id WHERE "
+)
+_NA_FILA = "po.status = 'pending'"
+_SAIU_HOJE = "po.status = 'sent' AND po.sent_at >= ?"
+
+
+def precos_de_hoje(
+    conn: sqlite3.Connection, grupo_jid: str
+) -> dict[tuple[str, str], float]:
+    """O menor preco de cada produto que saiu hoje, ou espera na fila, no grupo.
+
+    Lida uma vez e consultada para muitas ofertas: a rodada avalia centenas.
+    """
+    precos: dict[tuple[str, str], float] = {}
+    for filtro, args in ((_NA_FILA, ()), (_SAIU_HOJE, (inicio_do_dia(),))):
+        sql = f"{_POSTS_COM_TITULO}{filtro} AND po.grupo_jid = ?"
+        for linha in conn.execute(sql, (*args, grupo_jid)):
+            for chave in _chaves(linha["product_id"], linha["title"]):
+                precos[chave] = min(precos.get(chave, linha["price"]), linha["price"])
+    return precos
+
+
+def _menor_preco(
+    precos: dict[tuple[str, str], float], product_id: str, titulo: str
+) -> float | None:
+    achados = [precos[c] for c in _chaves(product_id, titulo) if c in precos]
+    return min(achados, default=None)
+
+
+def repetido_hoje(
+    precos: dict[tuple[str, str], float], product_id: str, titulo: str, preco: float
+) -> bool:
+    """Ja saiu (ou vai sair) hoje no grupo por este preco ou por menos."""
+    menor = _menor_preco(precos, product_id, titulo)
+    return menor is not None and preco >= menor - _MEIO_CENTAVO
+
+
+def mais_barato_hoje(
+    precos: dict[tuple[str, str], float], product_id: str, titulo: str, preco: float
+) -> bool:
+    """Ja saiu hoje no grupo, e agora esta mais barato do que em todas as vezes."""
+    menor = _menor_preco(precos, product_id, titulo)
+    return menor is not None and preco < menor - _MEIO_CENTAVO
+
+
+def anuncio_barateou_hoje(
+    conn: sqlite3.Connection, product_id: str, preco: float
+) -> bool:
+    """O anuncio ja virou post hoje, em qualquer grupo, e agora custa menos."""
+    menor = conn.execute(
+        "SELECT MIN(price) FROM posts WHERE product_id = ? AND created_at >= ? "
+        "AND status IN ('sent', 'pending')",
+        (product_id, inicio_do_dia()),
+    ).fetchone()[0]
+    return menor is not None and preco < menor - _MEIO_CENTAVO
+
+
+def expirar_repetidos(conn: sqlite3.Connection) -> int:
+    """Tira da fila o que repetiria uma publicacao do dia no mesmo grupo.
+
+    E a ultima trava, no caminho de todo envio: vale para a rodada, o ciclo
+    rapido, o envio a mao e o que mais enfileirar. Entre dois posts do mesmo
+    produto na fila fica o mais barato e, no empate, o mais antigo. Post do
+    espelho nunca sai daqui. Devolve quantos expiraram.
+    """
+    fila = conn.execute(_POSTS_COM_TITULO + _NA_FILA).fetchall()
+    if not fila:
+        return 0
+    saiu: dict[tuple, float] = {}
+    for linha in conn.execute(_POSTS_COM_TITULO + _SAIU_HOJE, (inicio_do_dia(),)):
+        for chave in _chaves(linha["product_id"], linha["title"]):
+            onde = (linha["grupo_jid"], chave)
+            saiu[onde] = min(saiu.get(onde, linha["price"]), linha["price"])
+
+    # Quem fica primeiro: o espelho, depois o mais barato, depois o mais antigo.
+    fila = sorted(
+        fila,
+        key=lambda li: (
+            li["prioridade"] < PRIORIDADE_ESPELHO,
+            li["price"],
+            li["id"],
+        ),
+    )
+    ficam: set[tuple] = set()
+    fora: list[int] = []
+    for linha in fila:
+        chaves = [
+            (linha["grupo_jid"], c)
+            for c in _chaves(linha["product_id"], linha["title"])
+        ]
+        if linha["prioridade"] < PRIORIDADE_ESPELHO and any(
+            onde in ficam
+            or (onde in saiu and linha["price"] >= saiu[onde] - _MEIO_CENTAVO)
+            for onde in chaves
+        ):
+            fora.append(linha["id"])
+            continue
+        ficam.update(chaves)
+    conn.executemany(
+        "UPDATE posts SET status = 'expired', "
+        "error = 'repetido no grupo no mesmo dia' WHERE id = ?",
+        [(numero,) for numero in fora],
+    )
+    return len(fora)
 
 
 def expire_stale_posts(
