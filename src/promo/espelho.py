@@ -11,16 +11,25 @@ mudanca e cada link de loja virar o nosso.
 Mensagem com qualquer link que nao vira link nosso (outra loja, convite de
 grupo, anuncio recusado pelo programa) NAO sai: com o link deles a comissao
 seria deles. Mensagem sem link nenhum tambem nao sai. As duas ficam no log.
+
+Um espelho pode declarar o encurtador do grupo (`encurtadores`), cuja pagina
+guarda o endereco da loja e a foto da previa, e o convite deles
+(`convite_deles`), que vira o nosso. Foi o que o "Beleza da Luh" pediu em
+29/11/2026.
 """
 
 from __future__ import annotations
 
+import hashlib
+import html
 import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+import httpx
 
 from .config import (
     ROOT,
@@ -28,8 +37,10 @@ from .config import (
     MercadoLivreConfig,
     MissingConfig,
     amazon_partner_tag,
+    group_invite_url,
     post_max_age_minutes,
 )
+from .copywriter import com_convite
 from .db import (
     PRIORIDADE_ESPELHO,
     affiliate_blocked,
@@ -63,6 +74,25 @@ LINK = re.compile(
 )
 # Pontuacao e marcacao do WhatsApp que grudam no fim do link.
 SOBRA = ".,;:!?)]}\"'*_~`"
+
+# Marcas invisiveis que alguns grupos poem no meio do texto. Saem so da leitura
+# do preco e do nome; o texto publicado continua como veio.
+INVISIVEIS = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff]")
+# A pagina do encurtador: o botao "Ir para a oferta" e a foto da previa.
+DESTINO_DA_PAGINA = re.compile(r'<a\s[^>]*?href="(https?://[^"]+)"', re.I)
+FOTO_DA_PAGINA = re.compile(
+    r'<meta\s+property="og:image"\s+content="(https?://[^"]+)"', re.I
+)
+# O que diz O QUE abrir numa pagina da Amazon. O resto da query e rastreio e
+# comissao de quem publicou.
+PARAMETROS_DE_PAGINA = ("k", "i", "rh", "node", "srs", "me", "promotionId")
+
+# Endereco de um anuncio ou de um produto de catalogo do ML, com o ID no caminho.
+PRODUTO_DO_ML = re.compile(
+    r"^https://(?:produto\.mercadolivre\.com\.br/MLB-?(\d{6,})"
+    r"|www\.mercadolivre\.com\.br/(?:[^?#]*/)?p/MLB(\d{6,}))",
+    re.I,
+)
 
 DOMINIOS_ML = ("meli.la", "mercadolivre.com.br", "mercadolivre.com")
 DOMINIOS_AMAZON = ("amazon.com.br", "amzn.to", "a.co", "link.amazon", "amzlinks.in")
@@ -133,10 +163,93 @@ def _registrar_produto(offer: Offer) -> None:
         )
 
 
-def _nosso_link(url: str, builder, titulo: str) -> tuple[Offer, str]:
-    """(produto por tras do link, o nosso link para ele)."""
-    completa = url if url.lower().startswith("http") else f"https://{url}"
-    host = (urlsplit(completa).hostname or "").lower()
+def _completa(url: str) -> str:
+    return url if url.lower().startswith("http") else f"https://{url}"
+
+
+def _host(url: str) -> str:
+    return (urlsplit(_completa(url)).hostname or "").lower()
+
+
+def _sem_www(url: str) -> str:
+    partes = urlsplit(_completa(url))
+    host = (partes.hostname or "").lower().removeprefix("www.")
+    return host + partes.path.rstrip("/")
+
+
+def _abrir_encurtador(url: str, proprios: list[str]) -> tuple[str, str]:
+    """(endereco da loja, foto da previa) por tras do encurtador deles.
+
+    So pede paginas do proprio encurtador: a loja nao e visitada aqui.
+    """
+    atual = _completa(url)
+    try:
+        with httpx.Client(timeout=15.0, follow_redirects=False) as cliente:
+            for _ in range(4):
+                resposta = cliente.get(atual)
+                salto = resposta.headers.get("location")
+                if resposta.is_redirect and salto:
+                    atual = urljoin(atual, salto)
+                    if not _e_de(_host(atual), tuple(proprios)):
+                        return atual, ""
+                    continue
+                resposta.raise_for_status()
+                foto = FOTO_DA_PAGINA.search(resposta.text)
+                for achado in DESTINO_DA_PAGINA.finditer(resposta.text):
+                    destino = html.unescape(achado.group(1))
+                    if not _e_de(_host(destino), tuple(proprios)):
+                        return destino, html.unescape(foto.group(1)) if foto else ""
+                break
+    except httpx.HTTPError as exc:
+        raise _Depois(f"nao abri {url}: {exc}") from exc
+    raise _Depois(f"pagina sem destino: {url}")
+
+
+def _pagina_da_amazon(url: str, tag: str, titulo: str) -> tuple[Offer, str]:
+    """Pagina da Amazon que nao e de um produto (cupons, selecao), com a nossa tag."""
+    partes = urlsplit(url)
+    ficam = [(k, v) for k, v in parse_qsl(partes.query) if k in PARAMETROS_DE_PAGINA]
+    limpa = urlunsplit(
+        ("https", "www.amazon.com.br", partes.path or "/", urlencode(ficam), "")
+    )
+    nosso = urlunsplit(
+        (
+            "https",
+            "www.amazon.com.br",
+            partes.path or "/",
+            urlencode([*ficam, ("tag", tag)]),
+            "",
+        )
+    )
+    chave = "pagina-" + hashlib.sha1(limpa.encode()).hexdigest()[:12]
+    offer = Offer("amazon", chave, titulo, 0.0, limpa)
+    _registrar_produto(offer)
+    return offer, nosso
+
+
+def _link_do_ml(builder, offer: Offer, url: str) -> str:
+    _registrar_produto(offer)
+    link = resolve_affiliate_link(builder, offer)
+    if link:
+        return link
+    with connect() as conn:
+        motivo = affiliate_blocked(conn, offer.product_id)
+    if motivo:
+        raise _Nunca(f"{url} fora do programa de afiliados: {motivo}")
+    raise _Depois(f"sem link de afiliado para {url}")
+
+
+def _nosso_link(
+    url: str, builder, titulo: str, do_encurtador: bool = False
+) -> tuple[Offer, str]:
+    """(produto por tras do link, o nosso link para ele).
+
+    `do_encurtador` marca o endereco tirado da pagina do encurtador deles: ele
+    ja e o destino final, entao o que nao for produto nao muda numa nova
+    tentativa.
+    """
+    completa = _completa(url)
+    host = _host(url)
 
     if _e_de(host, DOMINIOS_AMAZON):
         tag = amazon_partner_tag()
@@ -144,14 +257,29 @@ def _nosso_link(url: str, builder, titulo: str) -> tuple[Offer, str]:
             raise _Nunca(f"sem tag da Amazon para {url}")
         asin = asin_do_link(completa)
         if not asin:
+            if do_encurtador and _e_de(host, ("amazon.com.br",)):
+                return _pagina_da_amazon(completa, tag, titulo)
             raise _Depois(f"link da Amazon sem produto: {url}")
         offer = Offer("amazon", asin, titulo, 0.0, PRODUTO.format(asin=asin))
         _registrar_produto(offer)
         return offer, link_de_afiliado(asin, tag)
 
     if _e_de(host, DOMINIOS_ML):
+        direto = do_encurtador and PRODUTO_DO_ML.match(completa)
+        if direto:
+            # O ID ja esta no endereco: nao ha por que pedir a pagina, que o ML
+            # nem entrega ao servidor.
+            limpo = completa.split("?")[0].split("#")[0]
+            numero = direto.group(1) or direto.group(2)
+            offer = Offer("mercadolivre", f"MLB{numero}", titulo, 0.0, limpo)
+            return offer, _link_do_ml(builder, offer, url)
+
         pista = produto_do_link(completa)
         if pista is None or not pista.url:
+            # Pagina aberta mas sem o cartao de um produto: e selecao ou cupom,
+            # e o produto em destaque nela nao e o que a mensagem anuncia.
+            if pista is not None and do_encurtador:
+                raise _Nunca(f"pagina do Mercado Livre sem produto: {url}")
             raise _Depois(f"nao achei o produto de {url}")
         offer = Offer(
             source="mercadolivre",
@@ -161,39 +289,55 @@ def _nosso_link(url: str, builder, titulo: str) -> tuple[Offer, str]:
             url=pista.url,
             image_url=pista.imagem or None,
         )
-        _registrar_produto(offer)
-        link = resolve_affiliate_link(builder, offer)
-        if link:
-            return offer, link
-        with connect() as conn:
-            motivo = affiliate_blocked(conn, offer.product_id)
-        if motivo:
-            raise _Nunca(f"{url} fora do programa de afiliados: {motivo}")
-        raise _Depois(f"sem link de afiliado para {url}")
+        return offer, _link_do_ml(builder, offer, url)
 
     raise _Nunca(f"loja sem afiliado nosso: {url}")
 
 
-def _trocar_links(texto: str, builder) -> tuple[str, Offer]:
-    """O texto com os nossos links, e o produto do primeiro deles."""
+def _trocar_links(
+    texto: str, builder, grupo: dict | None = None
+) -> tuple[str, Offer, str]:
+    """(texto com os nossos links, produto principal, foto da previa deles)."""
+    grupo = grupo or {}
+    proprios = tuple(grupo.get("encurtadores") or ())
+    convites = {_sem_www(c) for c in grupo.get("convite_deles") or ()}
     produtos: list[Offer] = []
+    # Os que vieram do encurtador sao o anuncio da mensagem; link solto de loja
+    # no meio do texto costuma ser selecao de apoio ("junte mais itens").
+    anunciados: list[Offer] = []
+    fotos: list[str] = []
     # A primeira linha e o nome do produto nos posts deles.
-    titulo = texto.strip().split("\n")[0].strip("*_~ ")
+    titulo = INVISIVEIS.sub("", texto.strip().split("\n")[0]).strip("*_~ ")
 
     def troca(achado: re.Match) -> str:
         url = achado.group(0).rstrip(SOBRA)
-        offer, nosso = _nosso_link(url, builder, titulo)
+        sobra = achado.group(0)[len(url) :]
+        if _sem_www(url) in convites:
+            convite = group_invite_url()
+            if not convite:
+                raise _Nunca("sem convite nosso para o lugar do deles")
+            return convite + sobra
+        if proprios and _e_de(_host(url), proprios):
+            destino, foto = _abrir_encurtador(url, list(proprios))
+            offer, nosso = _nosso_link(destino, builder, titulo, do_encurtador=True)
+            anunciados.append(offer)
+            if foto:
+                fotos.append(foto)
+        else:
+            offer, nosso = _nosso_link(url, builder, titulo)
         produtos.append(offer)
-        return nosso + achado.group(0)[len(url) :]
+        return nosso + sobra
 
     novo = LINK.sub(troca, texto)
     if not produtos:
         raise _Nunca("mensagem sem link de loja")
-    return novo, produtos[0]
+    if convites:
+        novo = com_convite(novo)
+    return novo, (anunciados or produtos)[0], fotos[0] if fotos else ""
 
 
 def _enfileirar(conn, offer: Offer, texto: str, foto: str, destino: str) -> None:
-    preco, antes = _precos_da_mensagem(texto)
+    preco, antes = _precos_da_mensagem(INVISIVEIS.sub("", texto))
     preco = preco or offer.price
     desconto = (1 - preco / antes) * 100 if antes > preco > 0 else 0.0
     # O que o bot ia mandar deste produto para o mesmo grupo sairia repetido.
@@ -264,8 +408,7 @@ def espelhar() -> int:
                     continue
 
             try:
-                novo, offer = _trocar_links(texto, builder)
-                foto = ""
+                novo, offer, foto = _trocar_links(texto, builder, grupo)
                 if tem_foto(registro):
                     foto = baixar_foto(
                         config.base_url, config.instance, config.api_key, registro

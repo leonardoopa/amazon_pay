@@ -278,9 +278,19 @@ def test_leitor_abre_a_mensagem_temporaria(monkeypatch):
 
 
 def test_o_watchlist_real_espelha_o_radar_no_esportes():
-    (grupo,) = espelho.load_espelhos()
-    assert grupo["jid"] == "120363416567666242@g.us"
+    grupo = {g["jid"]: g for g in espelho.load_espelhos()}["120363416567666242@g.us"]
     assert grupo["destino"] == DESTINO
+    from promo.pipeline import load_grupos_fonte
+
+    assert grupo["jid"] not in {f["jid"] for f in load_grupos_fonte()}
+
+
+def test_o_watchlist_real_espelha_o_maeno_no_perfumes():
+    """Pedido do dono em 29/11/2026: tudo o que o Maeno posta sai igual no nosso
+    grupo de Perfumes. Espelhado, ele deixa de ser fonte, senao a mesma oferta
+    sairia tambem com o nosso texto."""
+    grupo = {g["jid"]: g for g in espelho.load_espelhos()}["120363407739006870@g.us"]
+    assert grupo["destino"] == "120363410705315454@g.us"
     from promo.pipeline import load_grupos_fonte
 
     assert grupo["jid"] not in {f["jid"] for f in load_grupos_fonte()}
@@ -308,3 +318,220 @@ def test_anuncio_sem_cartao_usa_o_endereco_do_proprio_id(monkeypatch):
     assert pista.url == (
         "https://produto.mercadolivre.com.br/MLB-2222397098-camiseta-_JM"
     )
+
+
+# ---------- grupo com encurtador e convite proprios (Beleza da Luh) ----------
+
+MULHERES = "120363428560546806@g.us"
+LUH = {
+    "nome": "Luh",
+    "jid": "2@g.us",
+    "destino": MULHERES,
+    "encurtadores": ["promosdele.com", "promosdaluh.com"],
+    "convite_deles": ["promosdaluh.com/bio"],
+}
+CONVITE = "https://comunidade.exemplo/entrar/?de=post"
+LINK_DELA = "https://promosdele.com/p/i6nnx6/?m=luh&a=beleza"
+# Como chega de verdade: caracteres invisiveis no nome e no meio dos precos.
+TEXTO_LUH = (
+    "Floratta Flores Secretas 75ml⁣⁤\n\n"
+    "~de R‌$ 1‌74,90~\n💸por R‌$ 8‌6,90 🔥\n\n"
+    f"*Link p/ comprar* 🔗\n{LINK_DELA}\n\n"
+    "📍 GRUPOS COM VAGAS: https://promosdaluh.com/bio"
+)
+FOTO_DELA = "https://promosdele.com/p/i6nnx6/og-image?m=luh&a=beleza"
+
+
+@pytest.fixture
+def luh(cenario, monkeypatch):
+    monkeypatch.setenv("GROUP_INVITE_URL", CONVITE)
+    monkeypatch.setattr(espelho, "load_espelhos", lambda: [LUH])
+    monkeypatch.setattr(espelho, "amazon_partner_tag", lambda: "nossa-20")
+    cenario["mensagens"] = [mensagem(texto=TEXTO_LUH, foto=False)]
+    cenario["pagina"] = ("https://meli.la/2Wv92Gq", FOTO_DELA)
+    monkeypatch.setattr(
+        espelho, "_abrir_encurtador", lambda url, proprios: cenario["pagina"]
+    )
+    return cenario
+
+
+def test_sai_igual_com_o_nosso_link_o_nosso_convite_e_a_foto(luh):
+    assert espelho.espelhar() == 1
+
+    (post,) = posts(luh)
+    assert post["copy"] == TEXTO_LUH.replace(LINK_DELA, NOSSO).replace(
+        "https://promosdaluh.com/bio", CONVITE
+    )
+    assert post["image_url"] == FOTO_DELA
+    assert post["grupo_jid"] == MULHERES
+    assert post["price"] == 86.9
+    assert post["product_id"] == "mercadolivre:MLB1234567"
+
+
+def test_sem_o_convite_dela_o_nosso_entra_no_fim(luh):
+    texto = f"Floratta {LINK_DELA}"
+    luh["mensagens"] = [mensagem(texto=texto, foto=False)]
+
+    espelho.espelhar()
+
+    copia = posts(luh)[0]["copy"]
+    assert copia.startswith(f"Floratta {NOSSO}")
+    assert copia.endswith(CONVITE)
+    assert copia.count(CONVITE) == 1
+
+
+def test_cupom_da_amazon_sai_para_a_mesma_pagina_com_a_nossa_tag(luh):
+    luh["pagina"] = ("https://www.amazon.com.br/?linkId=9a&tag=pd0-20", FOTO_DELA)
+
+    assert espelho.espelhar() == 1
+
+    copia = posts(luh)[0]["copy"]
+    assert "https://www.amazon.com.br/?tag=nossa-20\n" in copia
+    assert "pd0-20" not in copia and "linkId" not in copia
+
+
+def test_produto_da_amazon_pelo_encurtador_leva_a_nossa_tag(luh):
+    luh["pagina"] = ("https://www.amazon.com.br/dp/B00LXKZV0U?tag=pd0-20", "")
+
+    assert espelho.espelhar() == 1
+
+    (post,) = posts(luh)
+    assert "https://www.amazon.com.br/dp/B00LXKZV0U?tag=nossa-20" in post["copy"]
+    assert post["product_id"] == "amazon:B00LXKZV0U"
+    assert post["image_url"] is None
+
+
+def test_loja_sem_afiliado_nosso_nao_sai(luh):
+    luh["pagina"] = ("https://blz.to/abc", FOTO_DELA)
+
+    assert espelho.espelhar() == 0
+    assert posts(luh) == []
+
+
+def test_cupom_do_ml_sem_produto_e_recusado_de_vez(luh, monkeypatch):
+    """A pagina de selecao mostra um produto em destaque qualquer: sem o cartao
+    de um produto, nao ha link certo, e tentar de novo so repetiria o pedido."""
+    monkeypatch.setattr(
+        espelho,
+        "produto_do_link",
+        lambda url: Pista(external_id="MLB999", titulo="Aliancas", origem=""),
+    )
+
+    assert espelho.espelhar() == 0
+    assert espelho.espelhar() == 0
+    assert posts(luh) == []
+    chave = "SELECT value FROM meta WHERE key = 'espelho:2@g.us:AAA'"
+    assert luh["conn"].execute(chave).fetchone()[0] == "recusada"
+
+
+def test_sem_convite_nosso_configurado_o_dela_nao_sai(luh, monkeypatch):
+    monkeypatch.setenv("GROUP_INVITE_URL", "")
+
+    assert espelho.espelhar() == 0
+
+
+def test_so_o_convite_dela_nao_e_publicacao(luh):
+    luh["mensagens"] = [
+        mensagem(texto="Entre: https://promosdaluh.com/bio", foto=False)
+    ]
+
+    assert espelho.espelhar() == 0
+
+
+def _paginas(monkeypatch, respostas):
+    """O encurtador deles respondendo pelo caminho pedido."""
+    real = grupo_wa.httpx.Client
+    transporte = grupo_wa.httpx.MockTransport(
+        lambda pedido: respostas[pedido.url.path]
+    )
+    monkeypatch.setattr(
+        espelho.httpx, "Client", lambda **kw: real(transport=transporte, **kw)
+    )
+
+
+def _abrir(caminho="/p/a/"):
+    return espelho._abrir_encurtador(
+        f"https://promosdele.com{caminho}", LUH["encurtadores"]
+    )
+
+
+def test_a_pagina_do_encurtador_entrega_a_loja_e_a_foto(monkeypatch):
+    html = (
+        '<head><meta property="og:image" '
+        'content="https://promosdele.com/p/a/og-image?m=luh&amp;a=b"></head>'
+        '<body><p><a href="https://www.amazon.com.br/?linkId=9&amp;tag=x-20" '
+        'style="c">Ir para a oferta</a></p></body>'
+    )
+    _paginas(monkeypatch, {"/p/a/": grupo_wa.httpx.Response(200, text=html)})
+
+    assert _abrir() == (
+        "https://www.amazon.com.br/?linkId=9&tag=x-20",
+        "https://promosdele.com/p/a/og-image?m=luh&a=b",
+    )
+
+
+def test_redirecionamento_interno_e_seguido_e_o_externo_e_o_destino(monkeypatch):
+    resposta = grupo_wa.httpx.Response
+    _paginas(
+        monkeypatch,
+        {
+            "/p/a": resposta(301, headers={"location": "/p/a/"}),
+            "/p/a/": resposta(302, headers={"location": "https://meli.la/x"}),
+        },
+    )
+
+    assert _abrir("/p/a") == ("https://meli.la/x", "")
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_pagina_sem_destino_tenta_depois(monkeypatch, status):
+    _paginas(
+        monkeypatch,
+        {"/p/a/": grupo_wa.httpx.Response(status, text="<body>aguarde</body>")},
+    )
+
+    with pytest.raises(espelho._Depois):
+        _abrir()
+
+
+def test_o_watchlist_real_espelha_a_luh_no_mulheres():
+    grupo = {g["jid"]: g for g in espelho.load_espelhos()}["120363421236113203@g.us"]
+    assert grupo["destino"] == MULHERES
+    assert grupo["encurtadores"] == LUH["encurtadores"]
+    assert grupo["convite_deles"] == LUH["convite_deles"]
+    from promo.pipeline import load_grupos_fonte
+
+    assert grupo["jid"] not in {f["jid"] for f in load_grupos_fonte()}
+
+
+def test_link_direto_de_produto_do_ml_nao_precisa_abrir_a_pagina(luh, monkeypatch):
+    """O encurtador dela as vezes aponta para o anuncio, e essa pagina o ML nao
+    entrega ao servidor. O ID ja esta no endereco, e o Link Builder so precisa
+    dele."""
+    base = "https://produto.mercadolivre.com.br/MLB-3489292689-perfume-versace-_JM"
+    luh["pagina"] = (f"{base}?matt_tool=1&matt_word=deles", FOTO_DELA)
+    monkeypatch.setattr(
+        espelho, "produto_do_link", lambda url: pytest.fail("abriu a pagina")
+    )
+
+    assert espelho.espelhar() == 1
+
+    (post,) = posts(luh)
+    assert luh["builder"].pedidos == [base]
+    assert post["product_id"] == "mercadolivre:MLB3489292689"
+    assert "matt_" not in post["copy"]
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [
+        ("de R$ 1129,00 por R$ 586,14", (586.14, 1129.0)),
+        ("de R$ 1.129,00 por R$ 586,14", (586.14, 1129.0)),
+        ("por R$ 2499", (2499.0, 0.0)),
+        ("por R$ 79", (79.0, 0.0)),
+    ],
+)
+def test_preco_com_ou_sem_ponto_de_milhar(texto, esperado):
+    from promo.sources.amazon_grupo import _precos_da_mensagem
+
+    assert _precos_da_mensagem(texto) == esperado
