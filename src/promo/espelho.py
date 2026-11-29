@@ -331,7 +331,7 @@ def _trocar_links(
     novo = LINK.sub(troca, texto)
     if not produtos:
         raise _Nunca("mensagem sem link de loja")
-    if convites:
+    if convites or grupo.get("convite"):
         novo = com_convite(novo)
     return novo, (anunciados or produtos)[0], fotos[0] if fotos else ""
 

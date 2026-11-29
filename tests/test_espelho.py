@@ -535,3 +535,49 @@ def test_preco_com_ou_sem_ponto_de_milhar(texto, esperado):
     from promo.sources.amazon_grupo import _precos_da_mensagem
 
     assert _precos_da_mensagem(texto) == esperado
+
+
+# ---------- convite no fim e copia no Geral ----------
+
+
+def _com_opcoes(monkeypatch, grupo):
+    monkeypatch.setattr(espelho, "load_espelhos", lambda: [grupo])
+
+
+def test_convite_ligado_entra_no_fim(cenario, monkeypatch):
+    monkeypatch.setenv("GROUP_INVITE_URL", CONVITE)
+    _com_opcoes(monkeypatch, {**ESPELHO, "convite": True})
+
+    espelho.espelhar()
+
+    esperado = TEXTO.replace("https://meli.la/2ihU8vq", NOSSO)
+    assert posts(cenario)[0]["copy"] == (
+        f"{esperado}\n\nRecebeu encaminhado? Entra no grupo 👇\n{CONVITE}"
+    )
+
+
+def test_convite_ligado_sem_endereco_sai_sem_convite(cenario, monkeypatch):
+    monkeypatch.setenv("GROUP_INVITE_URL", "")
+    _com_opcoes(monkeypatch, {**ESPELHO, "convite": True})
+
+    espelho.espelhar()
+
+    assert posts(cenario)[0]["copy"] == TEXTO.replace(
+        "https://meli.la/2ihU8vq", NOSSO
+    )
+
+
+def _watchlist_espelhos():
+    return {g["jid"]: g for g in espelho.load_espelhos()}
+
+
+MAENO_JID = "120363407739006870@g.us"
+RADAR_JID = "120363416567666242@g.us"
+LUH_JID = "120363421236113203@g.us"
+
+
+def test_o_watchlist_real_poe_o_convite_no_maeno():
+    grupos = _watchlist_espelhos()
+
+    assert grupos[MAENO_JID]["convite"] is True
+    assert "convite" not in grupos[RADAR_JID]
