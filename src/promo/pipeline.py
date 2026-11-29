@@ -2737,6 +2737,13 @@ def run(dry_run: bool = False, rapido: bool = False) -> list[ScoredOffer]:
         for scored in sem_link:
             log.warning("  %s  %s", scored.offer.external_id, scored.offer.url)
 
+    # A sobra do ultimo lote vai para a fila ANTES da busca dos tematicos: ela
+    # consulta o cooldown no banco, e o que ainda nao foi gravado ela escolhia de
+    # novo. Medido em 29/11/2026: 79 de 102 repetidos em seis dias nasciam assim.
+    if not dry_run:
+        _enfileirar_rascunhos(lote)
+        lote = []
+
     exclusivos = (
         []
         if rapido
@@ -2763,10 +2770,9 @@ def run(dry_run: bool = False, rapido: bool = False) -> list[ScoredOffer]:
             for grupo, scored, text in exclusivos:
                 _gravar_post(conn, scored, text, grupo.jid)
 
-    # O que sobrou do ultimo lote, mais a drenagem final. Chamado mesmo com
-    # `lote` vazio: e o que drena os posts dos grupos tematicos gravados acima
-    # e o que tiver ficado de rodadas anteriores.
-    deliver(lote, max(0.0, orcamento - gasto))
+    # A drenagem final. Chamada sem rascunho: e o que drena os posts gravados
+    # acima e o que tiver ficado de rodadas anteriores.
+    deliver([], max(0.0, orcamento - gasto))
     return picked
 
 
@@ -2810,7 +2816,9 @@ def _rodada_dos_grupos(
 
     geral = next((g for g in todos if g.e_geral), None)
     saida: list[tuple[GrupoDestino, ScoredOffer, str]] = []
-    para_o_geral = 0
+    # O que esta rodada ja mandou ao Geral. Nada disto esta no banco ainda, entao
+    # o cooldown nao ve, e dois tematicos com o mesmo produto o repetiriam la.
+    no_geral: list[Offer] = []
     with connect() as conn:
         pendentes = pending_posts(conn)
 
@@ -2860,17 +2868,27 @@ def _rodada_dos_grupos(
             #
             # So enquanto houver vaga no Geral: a selecao dele ja ocupou a folga
             # na ordem da fila, e o que passasse disso expiraria la.
-            sem_vaga = vagas_no_geral is not None and para_o_geral >= vagas_no_geral
-            if geral is not None and not sem_vaga and _cabe_no_geral(scored, temas):
+            sem_vaga = vagas_no_geral is not None and len(no_geral) >= vagas_no_geral
+            ja_foi = any(
+                o.product_id == scored.offer.product_id
+                or mesmo_produto(o.title, scored.offer.title)
+                for o in no_geral
+            )
+            if (
+                geral is not None
+                and not sem_vaga
+                and not ja_foi
+                and _cabe_no_geral(scored, temas)
+            ):
                 saida.append((geral, scored, text))
-                para_o_geral += 1
+                no_geral.append(scored.offer)
 
         log.info("%s: %d oferta(s) pela busca propria.", grupo.nome, len(escolhidas))
 
-    if para_o_geral:
+    if no_geral:
         log.info(
             "%d dessas tambem saem no Geral: casam a prioridade dele.",
-            para_o_geral,
+            len(no_geral),
         )
     return saida
 
@@ -3082,6 +3100,15 @@ def deliver(
 
     O cooldown ja foi conferido por grupo la em cima, entao aqui e so gravar.
     """
+    _enfileirar_rascunhos(drafts, grupos)
+    return flush_pending(budget_seconds)
+
+
+def _enfileirar_rascunhos(
+    drafts: list[tuple[ScoredOffer, str]],
+    grupos: list[GrupoDestino] | None = None,
+) -> None:
+    """Grava um post pendente por grupo que aceita cada rascunho, sem drenar."""
     grupos = grupos or load_grupos()
     with connect() as conn:
         for scored, text in drafts:
@@ -3096,7 +3123,6 @@ def deliver(
                 continue
             for grupo in destinos:
                 _gravar_post(conn, scored, text, grupo.jid)
-    return flush_pending(budget_seconds)
 
 
 def _gravar_post(conn, scored: ScoredOffer, text: str, grupo_jid: str) -> None:
