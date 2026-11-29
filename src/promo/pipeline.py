@@ -1562,6 +1562,7 @@ def collect_de_outros_grupos(source, so_prioritarias: bool = False) -> list[Offe
                 jid=fonte["jid"],
                 nome=fonte.get("nome", ""),
                 limite_links=int(fonte.get("limite", 15)),
+                horas=float(fonte.get("horas", 0)),
             )
         achadas += pistas_do_grupo
         da_amazon += amazon_do_grupo
@@ -1658,7 +1659,7 @@ def _amazon_do_grupo(config, fonte: dict) -> list[Offer]:
     numero e falso.
     """
     from .sources.amazon_grupo import ofertas_do_grupo
-    from .sources.grupo_wa import baixar_foto, ler_mensagens
+    from .sources.grupo_wa import baixar_foto, ler_mensagens, so_recentes
 
     if not amazon_partner_tag():
         return []
@@ -1671,7 +1672,7 @@ def _amazon_do_grupo(config, fonte: dict) -> list[Offer]:
             50,
         )
         ofertas = ofertas_do_grupo(
-            registros,
+            so_recentes(registros, float(fonte.get("horas", 0))),
             origem=fonte.get("nome", ""),
             foto_de=lambda r: baixar_foto(
                 config.base_url, config.instance, config.api_key, r

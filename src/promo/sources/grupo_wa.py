@@ -444,6 +444,19 @@ def produto_do_link(url: str, timeout: float = 25.0) -> Pista | None:
     )
 
 
+def so_recentes(registros: list[dict], horas: float) -> list[dict]:
+    """As mensagens das ultimas `horas`; 0 devolve todas.
+
+    Cada link lido do Mercado Livre e uma pagina baixada do site deles, e a
+    leitura se repete a cada rodada: com muitos grupos, a janela segura o volume
+    de pedidos. Mensagem sem horario fica de fora quando ha janela.
+    """
+    if not horas:
+        return registros
+    corte = time.time() - horas * 3600
+    return [r for r in registros if int(r.get("messageTimestamp") or 0) >= corte]
+
+
 def pistas(
     base_url: str,
     instancia: str,
@@ -453,6 +466,7 @@ def pistas(
     limite_mensagens: int = 50,
     limite_links: int = 25,
     pausa: float = 0.8,
+    horas: float = 0,
 ) -> list[Pista]:
     """Produtos que o grupo postou recentemente.
 
@@ -470,6 +484,7 @@ def pistas(
         log.warning("Nao consegui ler o grupo %s: %s", nome or jid, exc)
         return []
 
+    registros = so_recentes(registros, horas)
     pares = links_e_cupons(registros)
     mensagem_do_link = registros_por_link(registros)
     log.info(
