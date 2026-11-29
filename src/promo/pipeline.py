@@ -1315,7 +1315,12 @@ def collect(
             offers.extend(refetch_tracked(source, rules))
             _stamp("last_full_refetch")
         offers.extend(refetch_hot(source))
-        offers.extend(collect_de_outros_grupos(source))
+
+    # Fora do laco das fontes: os grupos sao lidos uma vez por rodada. Dentro
+    # dele, uma leitura mais longa que o intervalo vencia o proprio carimbo e a
+    # fonte seguinte relia tudo -- 19 minutos de leitura contra 15 de intervalo
+    # em 29/11/2026, com um post em meia hora.
+    offers.extend(collect_de_outros_grupos(catalogo))
 
     # So carimba se a descoberta realmente aconteceu.
     #
