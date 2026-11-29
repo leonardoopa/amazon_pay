@@ -60,11 +60,14 @@ from .db import (
     categories_in_cooldown,
     connect,
     create_post,
+    expirar_repetidos,
     expire_stale_posts,
     enviados_na_janela,
     familia_do_titulo,
     get_meta,
     mark_post_failed,
+    anuncio_barateou_hoje,
+    mais_barato_hoje,
     mark_post_sent,
     hot_products,
     hours_since,
@@ -72,11 +75,13 @@ from .db import (
     pending_posts,
     segundos_desde_ultimo_envio,
     mesmo_produto,
+    precos_de_hoje,
     products_in_cooldown,
     produtos_ja_postados,
     titulos_recentes,
     recent_headlines,
     record_offer,
+    repetido_hoje,
     sem_acento,
     set_meta,
     tem_tema,
@@ -2392,6 +2397,11 @@ def run(dry_run: bool = False, rapido: bool = False) -> list[ScoredOffer]:
         de_fora = [s for s in repasses + pistas_agora if _veio_de_outro_grupo(s.offer)]
         if de_fora:
             ja_saiu = produtos_ja_postados(conn, [s.offer.product_id for s in de_fora])
+            ja_saiu -= {
+                s.offer.product_id
+                for s in de_fora
+                if anuncio_barateou_hoje(conn, s.offer.product_id, s.offer.price)
+            }
             if ja_saiu:
                 repasses = [
                     s
@@ -2469,6 +2479,16 @@ def run(dry_run: bool = False, rapido: bool = False) -> list[ScoredOffer]:
         # Titulos inteiros, e nao assinaturas: a comparacao acontece em
         # `mesmo_produto`, que ve a marca onde quer que ela esteja no titulo.
         recentes = titulos_recentes(conn, family_cooldown_minutes())
+        # O que decide a repeticao no dia, para o Geral: quem ficou mais barato
+        # passa pelas travas abaixo; quem repetiria o post nem gasta Gemini.
+        de_hoje = precos_de_hoje(conn, "")
+        candidatas = picked + repasses + pistas_agora
+        barateou = {
+            s.offer.product_id for s in candidatas if _barateou(de_hoje, s.offer)
+        }
+        repetem = {
+            s.offer.product_id for s in candidatas if _repetiria(de_hoje, s.offer)
+        }
 
     # Fora antes de escolher, e nao depois: assim o produto repetido nao ocupa
     # uma vaga da cota que outra oferta poderia usar, e nao gasta chamada do
@@ -2497,10 +2517,14 @@ def run(dry_run: bool = False, rapido: bool = False) -> list[ScoredOffer]:
         if fora:
             log.info("%d oferta(s) fora pela lista de exclusao.", fora)
 
-    if bloqueados or recentes or categorias_bloqueadas:
+    if bloqueados or recentes or categorias_bloqueadas or repetem:
         antes = len(picked) + len(repasses)
 
         def passa(s: ScoredOffer) -> bool:
+            if s.offer.product_id in barateou:
+                return True
+            if s.offer.product_id in repetem:
+                return False
             if s.offer.product_id in bloqueados:
                 return False
             # Mesmo nome e mesma marca so voltam no dia seguinte. Marca
@@ -2532,8 +2556,12 @@ def run(dry_run: bool = False, rapido: bool = False) -> list[ScoredOffer]:
         pistas_agora = [
             s
             for s in pistas_agora
-            if s.offer.product_id not in bloqueados
-            and not _repete_nome_e_marca(s, recentes)
+            if s.offer.product_id in barateou
+            or (
+                s.offer.product_id not in repetem
+                and s.offer.product_id not in bloqueados
+                and not _repete_nome_e_marca(s, recentes)
+            )
         ]
 
         repetidos = antes - len(picked) - len(repasses)
@@ -2737,6 +2765,13 @@ def run(dry_run: bool = False, rapido: bool = False) -> list[ScoredOffer]:
         for scored in sem_link:
             log.warning("  %s  %s", scored.offer.external_id, scored.offer.url)
 
+    # A sobra do ultimo lote vai para a fila ANTES da busca dos tematicos: ela
+    # consulta o cooldown no banco, e o que ainda nao foi gravado ela escolhia de
+    # novo. Medido em 29/11/2026: 79 de 102 repetidos em seis dias nasciam assim.
+    if not dry_run:
+        _enfileirar_rascunhos(lote)
+        lote = []
+
     exclusivos = (
         []
         if rapido
@@ -2763,10 +2798,9 @@ def run(dry_run: bool = False, rapido: bool = False) -> list[ScoredOffer]:
             for grupo, scored, text in exclusivos:
                 _gravar_post(conn, scored, text, grupo.jid)
 
-    # O que sobrou do ultimo lote, mais a drenagem final. Chamado mesmo com
-    # `lote` vazio: e o que drena os posts dos grupos tematicos gravados acima
-    # e o que tiver ficado de rodadas anteriores.
-    deliver(lote, max(0.0, orcamento - gasto))
+    # A drenagem final. Chamada sem rascunho: e o que drena os posts gravados
+    # acima e o que tiver ficado de rodadas anteriores.
+    deliver([], max(0.0, orcamento - gasto))
     return picked
 
 
@@ -2810,7 +2844,9 @@ def _rodada_dos_grupos(
 
     geral = next((g for g in todos if g.e_geral), None)
     saida: list[tuple[GrupoDestino, ScoredOffer, str]] = []
-    para_o_geral = 0
+    # O que esta rodada ja mandou ao Geral. Nada disto esta no banco ainda, entao
+    # o cooldown nao ve, e dois tematicos com o mesmo produto o repetiriam la.
+    no_geral: list[Offer] = []
     with connect() as conn:
         pendentes = pending_posts(conn)
 
@@ -2860,17 +2896,27 @@ def _rodada_dos_grupos(
             #
             # So enquanto houver vaga no Geral: a selecao dele ja ocupou a folga
             # na ordem da fila, e o que passasse disso expiraria la.
-            sem_vaga = vagas_no_geral is not None and para_o_geral >= vagas_no_geral
-            if geral is not None and not sem_vaga and _cabe_no_geral(scored, temas):
+            sem_vaga = vagas_no_geral is not None and len(no_geral) >= vagas_no_geral
+            ja_foi = any(
+                o.product_id == scored.offer.product_id
+                or mesmo_produto(o.title, scored.offer.title)
+                for o in no_geral
+            )
+            if (
+                geral is not None
+                and not sem_vaga
+                and not ja_foi
+                and _cabe_no_geral(scored, temas)
+            ):
                 saida.append((geral, scored, text))
-                para_o_geral += 1
+                no_geral.append(scored.offer)
 
         log.info("%s: %d oferta(s) pela busca propria.", grupo.nome, len(escolhidas))
 
-    if para_o_geral:
+    if no_geral:
         log.info(
             "%d dessas tambem saem no Geral: casam a prioridade dele.",
-            para_o_geral,
+            len(no_geral),
         )
     return saida
 
@@ -2887,6 +2933,8 @@ def _cabe_no_geral(scored: ScoredOffer, temas: list[str]) -> bool:
         return False
 
     with connect() as conn:
+        if _barateou(precos_de_hoje(conn, ""), scored.offer):
+            return True
         if scored.offer.product_id in products_in_cooldown(conn, grupo_jid=""):
             return False
         recentes = titulos_recentes(conn, family_cooldown_minutes(), "")
@@ -2986,6 +3034,7 @@ def _escolhe_para_o_grupo(
     with connect() as conn:
         bloqueados = products_in_cooldown(conn, grupo_jid=grupo.jid)
         recentes = titulos_recentes(conn, family_cooldown_minutes(), grupo.jid)
+        de_hoje = precos_de_hoje(conn, grupo.jid)
 
         escolhidas: list[ScoredOffer] = []
 
@@ -2994,12 +3043,16 @@ def _escolhe_para_o_grupo(
                 for offer in elegiveis:
                     if len(escolhidas) >= teto:
                         break
-                    if offer.product_id in bloqueados:
+                    barateou = _barateou(de_hoje, offer)
+                    if offer.product_id in bloqueados and not barateou:
                         continue
                     if any(s.offer.product_id == offer.product_id for s in escolhidas):
                         continue
                     titulo = offer.title
-                    if any(mesmo_produto(t, titulo) for t in recentes):
+                    if not barateou and (
+                        _repetiria(de_hoje, offer)
+                        or any(mesmo_produto(t, titulo) for t in recentes)
+                    ):
                         continue
                     if any(mesmo_produto(s.offer.title, titulo) for s in escolhidas):
                         continue
@@ -3082,6 +3135,15 @@ def deliver(
 
     O cooldown ja foi conferido por grupo la em cima, entao aqui e so gravar.
     """
+    _enfileirar_rascunhos(drafts, grupos)
+    return flush_pending(budget_seconds)
+
+
+def _enfileirar_rascunhos(
+    drafts: list[tuple[ScoredOffer, str]],
+    grupos: list[GrupoDestino] | None = None,
+) -> None:
+    """Grava um post pendente por grupo que aceita cada rascunho, sem drenar."""
     grupos = grupos or load_grupos()
     with connect() as conn:
         for scored, text in drafts:
@@ -3096,7 +3158,6 @@ def deliver(
                 continue
             for grupo in destinos:
                 _gravar_post(conn, scored, text, grupo.jid)
-    return flush_pending(budget_seconds)
 
 
 def _gravar_post(conn, scored: ScoredOffer, text: str, grupo_jid: str) -> None:
@@ -3247,6 +3308,27 @@ def _gap_minimo_do_grupo(grupo_jid: str) -> float:
     return tematico_gap_seconds()
 
 
+def _barateou(de_hoje: dict, offer: Offer) -> bool:
+    """O grupo ja recebeu o produto hoje, e agora ele custa menos."""
+    return mais_barato_hoje(de_hoje, offer.product_id, offer.title, offer.price)
+
+
+def _repetiria(de_hoje: dict, offer: Offer) -> bool:
+    """O grupo ja recebeu o produto hoje por este preco ou por menos."""
+    return repetido_hoje(de_hoje, offer.product_id, offer.title, offer.price)
+
+
+def _tirar_repetidos(conn) -> None:
+    """Antes de enviar: nenhum grupo recebe a mesma publicacao duas vezes no dia."""
+    fora = expirar_repetidos(conn)
+    if fora:
+        log.info(
+            "%d post(s) tirados da fila: o grupo ja recebeu o produto hoje por "
+            "esse preco ou menos.",
+            fora,
+        )
+
+
 def drip_once(delivery=None) -> str:
     """Envia no maximo UM post, se o ritmo deixar. Devolve o que aconteceu.
 
@@ -3276,6 +3358,7 @@ def drip_once(delivery=None) -> str:
                     len(velhos),
                     post_max_age_minutes(),
                 )
+            _tirar_repetidos(conn)
 
             desde = segundos_desde_ultimo_envio(conn)
             if desde is not None and desde < _gap_minimo_global():
@@ -3408,6 +3491,7 @@ def flush_pending(
         # um preco com hora; passado o prazo ele deixa de ser medicao e passa a
         # ser chute -- e chute e o que o grupo existe para nao receber.
         velhos = expire_stale_posts(conn)
+        _tirar_repetidos(conn)
         queue = _reveza_por_grupo(
             [
                 (row["id"], row["copy"], row["image_url"], row["grupo_jid"])

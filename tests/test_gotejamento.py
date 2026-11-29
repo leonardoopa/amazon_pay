@@ -85,7 +85,13 @@ def enfileira(banco, quantos: int) -> None:
     conn = sqlite3.connect(banco)
     conn.row_factory = sqlite3.Row
     for i in range(quantos):
-        create_post(conn, "mercadolivre:MLB1", 10.0, 20.0, 50.0, f"post {i}", None)
+        # Um produto por post: o mesmo produto no mesmo grupo sai uma vez no dia.
+        conn.execute(
+            "INSERT OR IGNORE INTO products (id, source, external_id, title, url,"
+            " first_seen_at, last_seen_at) VALUES (?,'mercadolivre',?,'P','u','x','x')",
+            (f"mercadolivre:MLB{i}", f"MLB{i}"),
+        )
+        create_post(conn, f"mercadolivre:MLB{i}", 10.0, 20.0, 50.0, f"post {i}", None)
     conn.commit()
     conn.close()
 

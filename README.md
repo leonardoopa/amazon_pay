@@ -440,6 +440,15 @@ Neste backend não existe janela de 24h — ela é regra da Cloud API da Meta, e
 Baileys não passa por ela. A fila só acumula por erro de rede ou instância
 caída (`NotConnected`, que o log identifica pedindo `wa-connect`).
 
+## Repetição no mesmo grupo
+
+Um grupo não recebe a mesma publicação duas vezes no dia. O mesmo produto (mesmo
+anúncio, ou outro anúncio com o título igual) só volta no mesmo grupo se estiver
+mais barato. Grupos diferentes podem receber a mesma publicação. O espelho copia
+tudo o que o grupo dele postar, e o que ele publica conta contra o que o bot
+mandaria depois. A trava roda antes de cada envio, inclusive para o que entrou
+na fila à mão.
+
 ## Fotos dos produtos
 
 Só no backend `evolution`. A foto que chega como URL é baixada pelo bot, na

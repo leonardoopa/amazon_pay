@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -85,11 +86,22 @@ def test_o_mesmo_preco_por_outra_regua_nao_repete():
 
 
 def test_preco_um_pouco_menor_ainda_nao_repete():
-    """R$ 1 num produto de R$ 50 nao e oferta nova, e o mesmo post."""
+    """R$ 1 num produto de R$ 50 nao e oferta nova, se o post e de outro dia."""
+    conn = make_conn()
+    postar(conn, preco=49.99, baseline=69.99, desconto=28.6, dias_atras=2)
+    # Janela de tres dias: com a de um, "ontem" dependeria da hora do teste.
+    regras = replace(REGRAS, repost_cooldown_days=3)
+
+    assert _in_cooldown(conn, oferta(48.99), regras) is True
+
+
+def test_mais_barato_no_mesmo_dia_libera_por_pouco_que_seja():
+    """Regra do dono em 29/11/2026: o que saiu hoje volta se baixou de preco."""
     conn = make_conn()
     postar(conn, preco=49.99, baseline=69.99, desconto=28.6)
 
-    assert _in_cooldown(conn, oferta(48.99), REGRAS) is True
+    assert _in_cooldown(conn, oferta(48.99), REGRAS) is False
+    assert _in_cooldown(conn, oferta(49.99), REGRAS) is True
 
 
 def test_queda_de_dez_por_cento_libera():

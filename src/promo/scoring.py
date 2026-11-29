@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from statistics import median
 
 from .config import Rules
-from .db import last_post, price_history
+from .db import anuncio_barateou_hoje, last_post, price_history
 from .models import Offer, ScoredOffer
 
 
@@ -91,6 +91,11 @@ def _in_cooldown(conn: sqlite3.Connection, offer: Offer, rules: Rules) -> bool:
     """
     previous = last_post(conn, offer.product_id)
     if previous is None:
+        return False
+    # Regra do dono em 29/11/2026: o que ja saiu HOJE volta se estiver mais
+    # barato, por pouco que seja. A queda minima daqui para baixo vale quando a
+    # publicacao anterior e de outro dia.
+    if anuncio_barateou_hoje(conn, offer.product_id, offer.price):
         return False
 
     sent_at = datetime.fromisoformat(previous["created_at"])
