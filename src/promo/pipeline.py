@@ -3318,6 +3318,22 @@ def _gap_minimo_global() -> float:
     return drip_interval_seconds() * (1 - DRIP_JITTER)
 
 
+def destinos_sem_intervalo(path: Path | None = None) -> set[str]:
+    """Grupos nossos em que o espelho sai sem esperar o intervalo do grupo.
+
+    Pedido do dono em 29/11/2026 para o Maeno e o Beleza da Luh: tudo o que
+    postam tem que sair, e os 15 minutos dos tematicos deixavam 4 por hora.
+    Continua valendo o intervalo entre dois envios quaisquer.
+    """
+    path = path or ROOT / "watchlist.json"
+    dados = json.loads(path.read_text(encoding="utf-8"))
+    return {
+        g["destino"]
+        for g in dados.get("grupos_espelho") or []
+        if g.get("sem_intervalo") and g.get("destino")
+    }
+
+
 def _gap_minimo_do_grupo(grupo_jid: str) -> float:
     """O intervalo minimo entre dois posts do mesmo grupo.
 
@@ -3355,8 +3371,8 @@ def _tirar_repetidos(conn) -> None:
 def drip_once(delivery=None) -> str:
     """Envia no maximo UM post, se o ritmo deixar. Devolve o que aconteceu.
 
-    A vez e do espelho, e depois de quem esta ha mais tempo sem sair, entre os
-    grupos que podem receber agora. Dentro de cada grupo vale a ordem da fila:
+    A vez e do espelho que respeita o intervalo do grupo, e depois de quem esta
+    ha mais tempo sem sair, entre os grupos que podem receber agora. Dentro de cada grupo vale a ordem da fila:
     prioridade e depois chegada, entao o repasse de outro grupo sai na frente, e a comida e
     a fonte prioritaria por ultimo (ver `_prioridade_do_post`).
 
@@ -3392,23 +3408,32 @@ def drip_once(delivery=None) -> str:
                 cabecas.setdefault(linha["grupo_jid"] or "", linha)
 
             elegiveis = []
+            livres = destinos_sem_intervalo()
             for jid, linha in cabecas.items():
+                espelhada = linha["prioridade"] >= PRIORIDADE_ESPELHO
                 do_grupo = segundos_desde_ultimo_envio(conn, jid)
-                if do_grupo is not None and do_grupo < _gap_minimo_do_grupo(jid):
+                if (
+                    not (espelhada and jid in livres)
+                    and do_grupo is not None
+                    and do_grupo < _gap_minimo_do_grupo(jid)
+                ):
                     continue
                 if jid == "":
                     vagas = _vagas_do_geral(conn)
                     if vagas is not None and vagas <= 0:
                         continue
                 espera = float("inf") if do_grupo is None else do_grupo
-                espelhada = linha["prioridade"] >= PRIORIDADE_ESPELHO
-                elegiveis.append(((espelhada, espera), linha))
+                # Quem sai sem intervalo nao fura tambem a fila entre os grupos:
+                # concorreria a todo envio e o Geral e os outros quase nao
+                # sairiam. Ele fica com as vagas que sobram, por tempo de espera.
+                fura = espelhada and jid not in livres
+                elegiveis.append(((fura, espera), linha))
 
         if not elegiveis:
             return NADA
 
-        # O espelho passa na frente dos outros grupos tambem. Fora ele, sai
-        # quem esta ha mais tempo sem sair. Empate (varios nunca enviaram) fica
+        # O espelho que respeita o intervalo do grupo passa na frente dos outros
+        # grupos tambem. Fora ele, sai quem esta ha mais tempo sem sair. Empate (varios nunca enviaram) fica
         # com a ordem de insercao: a do `pending_posts`, prioridade primeiro.
         elegiveis.sort(key=lambda par: par[0], reverse=True)
         linha = elegiveis[0][1]

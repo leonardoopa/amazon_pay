@@ -94,10 +94,8 @@ def test_a_amazon_do_grupo_respeita_a_mesma_janela(monkeypatch):
 
 NOVOS = {
     "120363432224575160@g.us",  # Promos Clube do Homem
-    "120363407739006870@g.us",  # Maeno Promos | Perfumes
     "120363433298687964@g.us",  # Promos Radar do Homem
     "120363406661631632@g.us",  # Economi-Z
-    "120363421236113203@g.us",  # Beleza - Promos da Luh
     "120363408915933983@g.us",  # O Rei da Promo
 }
 
@@ -106,7 +104,7 @@ def configuracao() -> dict:
     return json.loads((RAIZ / "watchlist.json").read_text(encoding="utf-8"))
 
 
-def test_os_seis_grupos_novos_sao_fonte_comum_com_janela():
+def test_os_grupos_novos_sao_fonte_comum_com_janela():
     fontes = {f["jid"]: f for f in configuracao()["grupos_fonte"]}
 
     assert NOVOS <= set(fontes)
