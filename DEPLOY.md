@@ -242,6 +242,18 @@ em vez de abrir porta própria. O `Caddyfile` tem um segundo bloco, endereçado 
 Sem `VOTOS_ADDRESS` o bloco escuta em `:8099`, que o compose não publica. Se o
 contador estiver fora do ar, só o subdomínio dele responde 502.
 
+O HOF PRO (repo `hof_pro`) entra do mesmo jeito, num terceiro bloco endereçado por
+`HOF_ADDRESS`, que repassa para `hof_web:80`:
+
+1. Crie o A record `hof` para o IP do servidor e confira com
+   `dig +short A hof.seudominio.com.br`, antes de tudo.
+2. Suba o HOF PRO com o override dele (`docker-compose.vps.yml`, no repo `hof_pro`;
+   o passo a passo está no `docs/DEPLOY.md` de lá).
+3. Acrescente `HOF_ADDRESS=hof.seudominio.com.br` ao `.env` e rode `docker compose up -d caddy`.
+
+Sem `HOF_ADDRESS` o bloco escuta em `:8098`, que o compose não publica. Esse bloco não
+grava log de acesso: a busca de pacientes do HOF PRO leva o nome na URL.
+
 ## 3. Build e autorização do Mercado Livre
 
 ```bash

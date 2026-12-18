@@ -141,6 +141,9 @@ services:
       # Subdominio do placar do TSE. `:8099` nao e publicada: sem o .env, o
       # bloco do Caddyfile existe mas ninguem de fora o alcanca.
       VOTOS_ADDRESS: ${VOTOS_ADDRESS:-:8099}
+      # Subdominio do HOF PRO (repo hof_pro). Mesma ideia: `:8098` nao e
+      # publicada, e o bloco fica inerte ate o .env ter HOF_ADDRESS.
+      HOF_ADDRESS: ${HOF_ADDRESS:-:8098}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       # O certificado emitido vive aqui. Sem volume, cada restart pediria um
