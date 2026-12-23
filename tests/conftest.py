@@ -90,6 +90,8 @@ def espelho_sem_links_guardados(monkeypatch):
 
     espelho.esquecer_links()
     monkeypatch.setattr(espelho, "_dormir", lambda segundos: None)
+    # A foto por ASIN e pedida a Amazon: nenhum teste sai para a rede por ela.
+    monkeypatch.setattr(espelho, "foto_existe", lambda asin: False)
 
 
 @pytest.fixture(autouse=True)

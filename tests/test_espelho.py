@@ -204,7 +204,70 @@ def test_falha_passageira_tenta_na_proxima(cenario, falha):
     assert espelho.espelhar() == 1
 
 
-def test_mensagem_sem_foto_sai_sem_foto(cenario):
+FOTO_DA_PAGINA = "https://http2.mlstatic.com/D_NQ_NP_1-MLB1234567-F.jpg"
+
+
+def test_mensagem_sem_foto_leva_a_foto_da_pagina_do_produto(cenario, monkeypatch):
+    monkeypatch.setattr(
+        espelho,
+        "produto_do_link",
+        lambda url: Pista(
+            external_id="MLB1234567",
+            titulo="Kit 4 Shorts",
+            origem="",
+            url="https://www.mercadolivre.com.br/kit/p/MLB1234567",
+            imagem=FOTO_DA_PAGINA,
+        ),
+    )
+    cenario["mensagens"] = [mensagem(foto=False)]
+    assert espelho.espelhar() == 1
+    assert posts(cenario)[0]["image_url"] == FOTO_DA_PAGINA
+
+
+def test_mensagem_sem_foto_leva_a_foto_guardada_do_produto(cenario):
+    cenario["conn"].execute(
+        "INSERT INTO products (id, source, external_id, title, url, image_url,"
+        " first_seen_at, last_seen_at) VALUES ('mercadolivre:MLB1234567',"
+        " 'mercadolivre', 'MLB1234567', 'Kit 4 Shorts', 'https://ml/MLB1234567',"
+        " 'https://http2.mlstatic.com/guardada.jpg', '2026-12-01', '2026-12-01')"
+    )
+    cenario["mensagens"] = [mensagem(foto=False)]
+    assert espelho.espelhar() == 1
+    assert posts(cenario)[0]["image_url"] == "https://http2.mlstatic.com/guardada.jpg"
+
+
+@pytest.mark.parametrize(
+    "existe, esperada",
+    [(True, "https://m.media-amazon.com/images/P/B0ABCDEF12.jpg"), (False, None)],
+)
+def test_amazon_sem_foto_leva_a_foto_do_asin_quando_ela_existe(
+    cenario, monkeypatch, existe, esperada
+):
+    monkeypatch.setattr(espelho, "amazon_partner_tag", lambda: "nossa-20")
+    monkeypatch.setattr(espelho, "asin_do_link", lambda url: "B0ABCDEF12")
+    monkeypatch.setattr(espelho, "foto_existe", lambda asin: existe)
+    cenario["mensagens"] = [mensagem(texto="Tenis https://amzn.to/abc", foto=False)]
+    assert espelho.espelhar() == 1
+    assert posts(cenario)[0]["image_url"] == esperada
+
+
+def test_foto_do_grupo_vence_a_do_produto(cenario, monkeypatch):
+    monkeypatch.setattr(
+        espelho,
+        "produto_do_link",
+        lambda url: Pista(
+            external_id="MLB1234567",
+            titulo="Kit 4 Shorts",
+            origem="",
+            url="https://www.mercadolivre.com.br/kit/p/MLB1234567",
+            imagem=FOTO_DA_PAGINA,
+        ),
+    )
+    assert espelho.espelhar() == 1
+    assert posts(cenario)[0]["image_url"] == "/f/AAA.jpg"
+
+
+def test_sem_foto_na_mensagem_nem_no_produto_sai_sem_foto(cenario):
     cenario["mensagens"] = [mensagem(foto=False)]
     assert espelho.espelhar() == 1
     assert posts(cenario)[0]["image_url"] is None
@@ -405,15 +468,16 @@ def test_cupom_da_amazon_sai_para_a_mesma_pagina_com_a_nossa_tag(luh):
     assert "pd0-20" not in copia and "linkId" not in copia
 
 
-def test_produto_da_amazon_pelo_encurtador_leva_a_nossa_tag(luh):
+def test_produto_da_amazon_pelo_encurtador_leva_a_nossa_tag(luh, monkeypatch):
     luh["pagina"] = ("https://www.amazon.com.br/dp/B00LXKZV0U?tag=pd0-20", "", "")
+    monkeypatch.setattr(espelho, "foto_existe", lambda asin: True)
 
     assert espelho.espelhar() == 1
 
     (post,) = posts(luh)
     assert "https://www.amazon.com.br/dp/B00LXKZV0U?tag=nossa-20" in post["copy"]
     assert post["product_id"] == "amazon:B00LXKZV0U"
-    assert post["image_url"] is None
+    assert post["image_url"] == "https://m.media-amazon.com/images/P/B00LXKZV0U.jpg"
 
 
 def test_loja_sem_afiliado_nosso_nao_sai(luh):
