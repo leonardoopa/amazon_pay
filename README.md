@@ -501,13 +501,16 @@ várias vezes e cada resolução do Mercado Livre é um pedido ao site deles.
 Para ver o que o repasse faria sem mandar nada, rode o ensaio, que só lê:
 
 ```bash
-docker compose exec amazon_pay python -m promo espelho-ensaio --horas 6
+docker compose exec amazon_pay python -m promo espelho-ensaio
 ```
 
 Ele lê as mensagens recentes dos grupos e diz, para cada uma, para onde iria ou
 por que não sairia. Não grava no banco, não pede link novo ao painel e não baixa
-foto. `--horas` define a janela de leitura e `--grupo` limita o ensaio a um
-grupo.
+foto. Mensagem que o espelho já tratou não é simulada de novo: aparece como
+`ja tratada pelo espelho`, com o que houve com ela. `--horas` define a janela de
+leitura (padrão 3) e `--grupo` limita o ensaio a um grupo. São lidas no máximo as
+50 mensagens mais recentes de cada grupo, o que no Economizei dá cerca de 2 horas:
+pedir mais horas não traz mais que isso.
 
 Para desfazer o repasse de um grupo, tire a entrada dele de `grupos_espelho` e
 volte-a para `grupos_fonte`, com os valores de antes: Economizei `"limite": 25`,

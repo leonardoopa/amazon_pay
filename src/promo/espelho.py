@@ -911,8 +911,11 @@ def ensaiar(horas: float = 3.0, filtro: str = "") -> list[LinhaDoEnsaio]:
     Roda `_processar_mensagem`, o mesmo caminho de `espelhar`, sobre uma copia do
     banco: a cota, a regra das 2 horas e a fila valem como valem la, e nada
     chega ao banco de verdade. Nao usa o painel de links (o link que falta vira
-    `LINK_DO_ENSAIO`) nem baixa foto. Ignora a janela de silencio e a meta das
-    mensagens ja tratadas, para mostrar tambem o que o espelho ja leu.
+    `LINK_DO_ENSAIO`) nem baixa foto. Ignora a janela de silencio. Mensagem que o
+    espelho ja tratou nao e simulada de novo (o post dela ja esta na copia e a
+    daria como repetida): sai sem destino, com o estado anotado na meta.
+
+    Le so as ultimas 50 mensagens de cada grupo, mesmo que `horas` peca mais.
 
     `filtro` e parte do nome do grupo-fonte, sem diferenciar maiuscula.
     """
@@ -937,7 +940,14 @@ def ensaiar(horas: float = 3.0, filtro: str = "") -> list[LinhaDoEnsaio]:
                 config.base_url, config.instance, config.api_key, grupo["jid"], 50
             )
             for registro in _desde(registros, corte):
-                resultado = _processar_mensagem(grupo, registro, config, None, regras)
+                estado = get_meta(copia, _chave_da_mensagem(grupo, registro))
+                if estado:
+                    motivo = f"ja tratada pelo espelho ({estado})"
+                    resultado = _Resultado(estado, motivos=(motivo,))
+                else:
+                    resultado = _processar_mensagem(
+                        grupo, registro, config, None, regras
+                    )
                 if resultado.offer:
                     titulo = resultado.offer.title
                 else:
@@ -960,4 +970,5 @@ def ensaiar(horas: float = 3.0, filtro: str = "") -> list[LinhaDoEnsaio]:
     finally:
         _CLONE = None
         copia.close()
+        esquecer_links()  # o que ficou guardado pode ser o `LINK_DO_ENSAIO`
     return linhas

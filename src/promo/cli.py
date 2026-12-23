@@ -480,7 +480,8 @@ def cmd_espelho_ensaio(args: argparse.Namespace) -> int:
 
     Le as mensagens pela Evolution e roda o caminho do espelho sobre uma copia
     do banco. Serve para conferir um grupo-fonte novo ou uma regra nova antes de
-    ligar de verdade.
+    ligar de verdade. Mensagem que o espelho ja tratou aparece como tal, sem ser
+    simulada.
     """
     from .espelho import ensaiar
 
@@ -903,7 +904,8 @@ COMMANDS = {
     ),
     "espelho-ensaio": (
         cmd_espelho_ensaio,
-        "Mostra onde iria cada mensagem recente dos grupos espelhados (nao grava)",
+        "Mostra onde iria cada mensagem recente dos grupos espelhados (nao grava; "
+        "ate 50 por grupo; a ja tratada aparece como tal)",
     ),
     "stats": (cmd_stats, "Mostra o estado do banco"),
     "assistente": (

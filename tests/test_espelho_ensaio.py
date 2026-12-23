@@ -72,6 +72,12 @@ def _proibido(*args, **kwargs):
     raise AssertionError("o ensaio nao pode chegar aqui")
 
 
+def _registrando_o_produto(builder, offer, url):
+    """O link do ML como o espelho de verdade o entregaria, sem painel."""
+    espelho._registrar_produto(offer)
+    return "https://meli.la/NOSSO"
+
+
 def contar(caminho, tabela):
     conn = sqlite3.connect(caminho)
     try:
@@ -289,20 +295,49 @@ def test_ensaio_filtra_o_grupo_pelo_nome_sem_diferenciar_maiuscula(ensaio, monke
     assert {linha.grupo for linha in linhas} == {OUTRO["nome"]}
 
 
-def test_ensaio_ignora_o_silencio_e_a_meta_ja_gravada(ensaio, monkeypatch, caminho):
+def test_ensaio_ignora_o_silencio(ensaio, monkeypatch):
     monkeypatch.setattr(espelho, "em_horario_silencioso", lambda: True)
-    conn = sqlite3.connect(caminho)
-    conn.execute(
-        "INSERT INTO meta (key, value) VALUES (?, 'enfileirada')",
-        (f"espelho:{POR_TEMA['jid']}:M1",),
-    )
-    conn.commit()
-    conn.close()
     ensaio["mensagens"] = [oferta(1)]
 
     (linha,) = espelho.ensaiar()
 
     assert linha.destinos == ("Geral",)
+
+
+def test_ensaio_nao_simula_de_novo_o_que_o_espelho_ja_tratou(ensaio, monkeypatch):
+    ensaio["titulos"][1] = AIR_FRYER
+    ensaio["mensagens"] = [oferta(1, idade=120)]
+    with monkeypatch.context() as de_verdade:
+        de_verdade.setattr(espelho, "_link_builder", lambda: None)
+        de_verdade.setattr(espelho, "_link_do_ml", _registrando_o_produto)
+        assert espelho.espelhar() == 1
+    ensaio["mensagens"].append(oferta(2))
+
+    tratada, nova = espelho.ensaiar()
+
+    assert tratada.titulo == "Oferta 1"
+    assert tratada.destinos == ()
+    assert tratada.motivo == "ja tratada pelo espelho (enfileirada)"
+    assert nova.destinos == ("Geral",)
+    assert nova.motivo != tratada.motivo
+
+
+def test_ensaio_nao_deixa_o_link_de_mentira_guardado(ensaio, monkeypatch):
+    abertas = []
+    produto = espelho.produto_do_link
+
+    def contado(url):
+        abertas.append(url)
+        return produto(url)
+
+    monkeypatch.setattr(espelho, "produto_do_link", contado)
+    ensaio["mensagens"] = [oferta(1)]
+
+    espelho.ensaiar()
+
+    assert espelho._LINKS == {}
+    espelho.ensaiar()
+    assert len(abertas) == 2
 
 
 def test_ensaio_respeita_a_recusa_do_programa_que_o_banco_ja_tem(ensaio, caminho):

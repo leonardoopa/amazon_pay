@@ -719,8 +719,12 @@ painel e não baixa foto):
 docker compose exec amazon_pay python -m promo espelho-ensaio
 ```
 
-Ele diz, para cada mensagem recente, para onde iria ou por que não sairia.
-`--horas` muda a janela de leitura e `--grupo` olha um grupo só.
+Ele diz, para cada mensagem recente, para onde iria ou por que não sairia. Logo
+após o deploy o bot já leu a última hora, então muitas aparecem como
+`ja tratada pelo espelho` (`enfileirada`, `sem destino` ou `recusada`): essas não
+são simuladas de novo. `--horas` muda a janela de leitura (padrão 3) e `--grupo`
+olha um grupo só. São lidas no máximo as 50 mensagens mais recentes de cada grupo,
+cerca de 2 horas no Economizei.
 
 Nas 24 horas seguintes, olhe:
 
