@@ -707,3 +707,37 @@ Enquanto isso, o bot volta ao fluxo manual do `promo link` em vez de quebrar.
 
 **Reboot.** O `restart: unless-stopped` no compose e o `systemctl enable docker`
 do passo 1 fazem tudo voltar sozinho.
+
+### Depois do deploy do repasse por tema
+
+Economizei, Promos Clube do Homem, Economi-Z e @oreidapromobr deixaram de ser
+grupos-fonte e passaram a `grupos_espelho` (`"destino": "tema"`). Logo depois do
+deploy, rode o ensaio, que só lê (não grava no banco, não pede link novo ao
+painel e não baixa foto):
+
+```bash
+docker compose exec amazon_pay python -m promo espelho-ensaio
+```
+
+Ele diz, para cada mensagem recente, para onde iria ou por que não sairia.
+`--horas` muda a janela de leitura e `--grupo` olha um grupo só.
+
+Nas 24 horas seguintes, olhe:
+
+- **Envios por grupo e por hora.** O Geral passa a ser quase todo repasse (as
+  cotas somam mais que as 11 vagas por hora dele), e em Esportes sobra pouca vaga
+  para o repasse por tema, porque o Radar do Bagg sai na frente. Nada disso sobe
+  os tetos de envio; o excesso expira.
+- **Expirados.** `posts_expired` no `/stats` (ou `promo stats`) vai crescer com o
+  que não coube na fila. Confira que o repasse de destino fixo (Radar do Bagg,
+  MAENO, Luh) não está entre os que expiram.
+- **Recusas de página do Mercado Livre.** O caminho `/social/` é o único que ainda
+  responde, e cada link resolvido fica guardado por 24 horas só para não martelá-lo.
+  Se as recusas (403 ou pedido de verificação) aparecerem no log, pare e avise,
+  porque insistir perde o caminho.
+- **Erros do Link Builder.** Link do Mercado Livre que não vira o nosso faz a
+  mensagem não sair; um aumento de erros aqui pode ser o
+  `ML_AFFILIATE_COOKIE` expirado (ver "O cookie do Mercado Livre expira").
+
+Para desfazer, volte os quatro grupos para `grupos_fonte` no `watchlist.json`
+e faça o deploy de novo.
