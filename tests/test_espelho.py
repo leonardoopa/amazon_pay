@@ -922,6 +922,94 @@ def test_link_guardado_vence_em_24_horas(cenario, monkeypatch):
     assert len(chamadas) == 2
 
 
+# ---------- pagina do ML: guardada, com pausa e disjuntor ----------
+
+
+def test_link_builder_fora_nao_baixa_a_pagina_de_novo(cenario, monkeypatch):
+    cenario["builder"] = Builder(quebra=True)
+    chamadas = _contando_produto_do_link(monkeypatch)
+
+    for _ in range(3):
+        assert espelho.espelhar() == 0
+
+    assert chamadas == ["https://meli.la/2ihU8vq"]
+
+
+def test_pagina_aberta_sem_produto_tambem_fica_guardada(cenario, monkeypatch):
+    sem_cartao = Pista(external_id="MLB1234567", titulo="Selecao", origem="")
+    chamadas = _contando_produto_do_link(monkeypatch, [sem_cartao])
+
+    for _ in range(3):
+        assert espelho.espelhar() == 0
+
+    assert len(chamadas) == 1
+
+
+def test_pausa_antes_de_cada_pagina_baixada(cenario, monkeypatch):
+    pausas = []
+    monkeypatch.setattr(espelho, "_dormir", pausas.append)
+    cenario["builder"] = Builder(quebra=True)
+
+    espelho.espelhar()
+    espelho.espelhar()
+
+    assert pausas == [espelho.PAUSA_ENTRE_PAGINAS] == [0.8]
+
+
+def _recusando(monkeypatch, cenario, quantas):
+    """Mensagens com links diferentes e nenhuma pagina abrindo."""
+    monkeypatch.setenv("ML_BLOQUEIO_LIMITE", "3")
+    monkeypatch.delenv("ML_BLOQUEIO_PAUSA_MINUTOS", raising=False)
+    cenario["mensagens"] = [
+        mensagem(f"Por R$ 50,00\nhttps://meli.la/{n}", f"R{n}", idade=60 - n)
+        for n in range(quantas)
+    ]
+    chamadas = []
+    monkeypatch.setattr(espelho, "produto_do_link", chamadas.append)
+    return chamadas
+
+
+def test_paginas_recusadas_param_de_ser_pedidas(cenario, monkeypatch, caplog):
+    chamadas = _recusando(monkeypatch, cenario, 6)
+
+    assert espelho.espelhar() == 0
+    assert espelho.espelhar() == 0
+
+    assert chamadas == [f"https://meli.la/{n}" for n in range(3)]
+    erros = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(erros) == 1
+    # Suspensa nao avisa: o erro ja disse.
+    assert "suspensas" not in "".join(
+        r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+    )
+
+
+def test_sucesso_depois_da_pausa_volta_a_baixar(cenario, monkeypatch):
+    agora = [1000.0]
+    monkeypatch.setattr(espelho.PAGINAS_SOCIAIS, "relogio", lambda: agora[0])
+    _recusando(monkeypatch, cenario, 6)
+    espelho.espelhar()
+    abertas = []
+
+    def produto(url):
+        abertas.append(url)
+        n = 1000000 + int(url.rsplit("/", 1)[1])
+        return Pista(
+            external_id=f"MLB{n}",
+            titulo=f"Produto {n}",
+            origem="",
+            url=f"https://www.mercadolivre.com.br/p/MLB{n}",
+        )
+
+    monkeypatch.setattr(espelho, "produto_do_link", produto)
+    espelho.espelhar()
+    assert abertas == []
+
+    agora[0] += 3600.0  # o padrao de ML_BLOQUEIO_PAUSA_MINUTOS
+    assert espelho.espelhar() == 6
+    assert len(abertas) == 6
+
+
 @pytest.mark.parametrize(
     "texto, linha, esperado",
     [

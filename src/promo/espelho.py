@@ -96,12 +96,14 @@ from .sources.amazon_grupo import (
 )
 from .sources.amazon_link import PRODUTO, link_de_afiliado
 from .sources.grupo_wa import (
+    Pista,
     _texto_da_mensagem,
     baixar_foto,
     ler_mensagens,
     produto_do_link,
     tem_foto,
 )
+from .sources.ml_bloqueio import Disjuntor, MLSuspenso
 from .sources.ml_linkbuilder import LinkBuilder
 
 log = logging.getLogger("promo")
@@ -123,6 +125,11 @@ SOBRA = ".,;:!?)]}\"'*_~`"
 CACHE_HORAS = 24.0
 # Trocavel no teste, para o prazo nao depender do relogio de verdade.
 _relogio = time.monotonic
+# Espera antes de cada pagina /social/ baixada de verdade, e a troca no teste.
+PAUSA_ENTRE_PAGINAS = 0.8
+_dormir = time.sleep
+# Paginas /social/ que nao abrem: depois de algumas seguidas, o espelho para de pedir.
+PAGINAS_SOCIAIS = Disjuntor("pagina /social/ pedida pelo espelho nao abriu")
 
 # Marcas invisiveis que alguns grupos poem no meio do texto. Saem so da leitura
 # do preco e do nome; o texto publicado continua como veio.
@@ -225,6 +232,10 @@ def _lembrado(chave: str, calcular: Callable[[], T]) -> T:
 
 class _Depois(Exception):
     """Falha passageira: a mensagem tenta de novo na proxima leitura."""
+
+
+class _Suspenso(_Depois):
+    """A pagina nem foi pedida: o disjuntor ja avisou no log."""
 
 
 class _Nunca(Exception):
@@ -385,6 +396,29 @@ def _link_do_ml(builder, offer: Offer, url: str) -> str:
     raise _Depois(f"sem link de afiliado para {url}")
 
 
+def _pagina_do_ml(url: str) -> Pista:
+    """A pagina do produto, pedida uma vez: guardada a parte do link que sai dela.
+
+    Assim uma falha do Link Builder nao baixa a pagina de novo a cada leitura.
+    Pagina que nao abriu nao fica guardada, e conta para o disjuntor.
+    """
+
+    def baixar() -> Pista:
+        try:
+            PAGINAS_SOCIAIS.pedir(url)
+        except MLSuspenso as exc:
+            raise _Suspenso(str(exc)) from exc
+        _dormir(PAUSA_ENTRE_PAGINAS)
+        pista = produto_do_link(url)
+        if pista is None:
+            PAGINAS_SOCIAIS.recusado()
+            raise _Depois(f"nao achei o produto de {url}")
+        PAGINAS_SOCIAIS.aceito(url)
+        return pista
+
+    return _lembrado(f"pagina:{url}", baixar)
+
+
 def _nosso_link(
     url: str, builder, titulo: str, do_encurtador: bool = False
 ) -> tuple[Offer, str]:
@@ -420,11 +454,11 @@ def _nosso_link(
             offer = Offer("mercadolivre", f"MLB{numero}", titulo, 0.0, limpo)
             return offer, _link_do_ml(builder, offer, url)
 
-        pista = produto_do_link(completa)
-        if pista is None or not pista.url:
+        pista = _pagina_do_ml(completa)
+        if not pista.url:
             # Pagina aberta mas sem o cartao de um produto: e selecao ou cupom,
             # e o produto em destaque nela nao e o que a mensagem anuncia.
-            if pista is not None and do_encurtador:
+            if do_encurtador:
                 raise _Nunca(f"pagina do Mercado Livre sem produto: {url}")
             raise _Depois(f"nao achei o produto de {url}")
         offer = Offer(
@@ -713,6 +747,7 @@ class _Resultado:
     offer: Offer | None = None
     destinos: tuple[str, ...] = ()
     motivos: tuple[str, ...] = ()
+    calado: bool = False  # o log ja disse o motivo; nao avisa por mensagem
 
 
 def _quando(registro: dict) -> int:
@@ -758,7 +793,8 @@ def _processar_mensagem(
             set_meta(conn, chave, "recusada")
         return _Resultado("recusada", motivos=(str(exc),))
     except Exception as exc:  # noqa: BLE001 - inclui `_Depois`
-        return _Resultado("depois", motivos=(str(exc),))
+        calado = isinstance(exc, _Suspenso)
+        return _Resultado("depois", motivos=(str(exc),), calado=calado)
 
     with _conectar() as conn:
         recebeu, motivos = _publicar(conn, grupo, offer, novo, foto, regras)
@@ -811,7 +847,7 @@ def espelhar() -> int:
                 log.info("%s: mensagem %s sem destino: %s", nome, id_msg, motivo)
             elif resultado.estado == "recusada":
                 log.warning("%s: mensagem %s nao espelhada: %s", nome, id_msg, motivo)
-            elif chave not in _AVISADAS:
+            elif not resultado.calado and chave not in _AVISADAS:
                 _AVISADAS.add(chave)
                 log.warning(
                     "%s: mensagem %s ainda nao espelhada, tento de novo: %s",
