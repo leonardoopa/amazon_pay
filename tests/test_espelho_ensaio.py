@@ -161,6 +161,31 @@ def test_ensaio_le_o_banco_em_wal_que_ninguem_tem_aberto(ensaio, caminho):
     assert not Path(f"{caminho}-wal").exists()
 
 
+def test_ensaio_le_o_que_ainda_esta_so_no_wal(ensaio, caminho):
+    """Com o bot escrevendo, a linha mais nova pode nao ter saido do `-wal`."""
+    escritor = sqlite3.connect(caminho)
+    try:
+        escritor.execute("PRAGMA journal_mode = WAL")
+        escritor.execute("PRAGMA wal_autocheckpoint = 0")
+        escritor.execute(
+            "INSERT INTO meta (key, value) VALUES (?, 'enfileirada')",
+            (f"espelho:{POR_TEMA['jid']}:M1",),
+        )
+        escritor.commit()
+        assert Path(f"{caminho}-wal").stat().st_size > 0
+        # So o arquivo principal nao tem a linha: quem a ve leu o `-wal`.
+        sem_wal = sqlite3.connect(f"{caminho.as_uri()}?immutable=1", uri=True)
+        assert sem_wal.execute("SELECT COUNT(*) FROM meta").fetchone()[0] == 0
+        sem_wal.close()
+        ensaio["mensagens"] = [oferta(1)]
+
+        (linha,) = espelho.ensaiar()
+    finally:
+        escritor.close()
+
+    assert linha.motivo == "ja tratada pelo espelho (enfileirada)"
+
+
 BANCO_ANTIGO = """
 CREATE TABLE products (
     id TEXT PRIMARY KEY, source TEXT NOT NULL, external_id TEXT NOT NULL,

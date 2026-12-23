@@ -917,14 +917,12 @@ def _copiar_banco() -> sqlite3.Connection:
     copia.row_factory = sqlite3.Row
     caminho = db_path()
     if caminho.exists():
-        endereco = caminho.as_uri()
-        try:
-            _backup_de(f"{endereco}?mode=ro", copia)
-        except sqlite3.OperationalError:
-            # O banco esta em WAL e ninguem o tem aberto: nao ha `-wal` nem `-shm`,
-            # e quem abre so para ler nao os cria. Sem escritor, o arquivo inteiro
-            # e o que vale.
-            _backup_de(f"{endereco}?immutable=1", copia)
+        # Pelo `-wal`, e nao pelo erro: abrir so para ler um banco em WAL sem ele
+        # levanta no macOS e, no Linux, cria o arquivo ao lado. Sem `-wal` nao ha
+        # escritor com nada pendente, e o arquivo sozinho e o que vale
+        # (`immutable` nao cria nada). Com ele, ha escritor: le atraves do WAL.
+        modo = "mode=ro" if Path(f"{caminho}-wal").exists() else "immutable=1"
+        _backup_de(f"{caminho.as_uri()}?{modo}", copia)
     aplicar_schema(copia)
     copia.execute("PRAGMA foreign_keys = ON")
     return copia
