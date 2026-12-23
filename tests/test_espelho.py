@@ -1347,7 +1347,21 @@ def test_preco_sem_cifrao(texto, esperado):
 
 
 def test_inteiro_sem_cifrao_depois_de_por_nao_e_preco():
-    assert espelho._precos_anunciados("Leve 3 por 2 unidades\nR$ 50,00")[0] != 2.0
+    assert espelho._precos_anunciados("Leve 3 por 2 unidades\nR$ 50,00") == (50.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [
+        # "de <N>" no fim do nome nao e preco riscado quando o preco esta abaixo.
+        ("*Papel Sulfite A4 Chamex Resma de 500*\n*POR 29,90*", (29.9, 0.0)),
+        ("Coleção de 2024\n*POR 19,90*", (19.9, 0.0)),
+        # Com "R$" o riscado continua valendo em qualquer linha antes do preco.
+        ("De R$ 99,90\nPor R$ 49,90", (49.9, 99.9)),
+    ],
+)
+def test_riscado_sem_cifrao_so_vale_na_linha_do_preco(texto, esperado):
+    assert espelho._precos_anunciados(texto) == esperado
 
 
 @pytest.mark.parametrize(
