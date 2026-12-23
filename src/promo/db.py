@@ -56,6 +56,10 @@ CREATE TABLE IF NOT EXISTS posts (
     -- outro grupo fica em 1, a comida e a fonte prioritaria em -1, o espelho
     -- em 2, e todo o resto em 0 -- entre si, ordenados por `created_at`.
     prioridade   INTEGER NOT NULL DEFAULT 0,
+    -- De onde veio o post. Vazio = o de sempre; 'tema' = repasse de outro grupo
+    -- para o grupo nosso do tema da oferta. Na fila, o espelho de destino fixo
+    -- sai antes do 'tema' na mesma prioridade.
+    origem       TEXT NOT NULL DEFAULT '',
     attempts     INTEGER NOT NULL DEFAULT 0,
     -- 1 = desconto medido contra a nossa mediana. 0 = repasse da vitrine do
     -- ML, medido contra o "de/por" da loja. A distincao existia so em memoria
@@ -167,6 +171,16 @@ MIGRATIONS = [
         # onde estavam, ordenados entre si por `created_at`.
         "ALTER TABLE posts ADD COLUMN prioridade INTEGER NOT NULL DEFAULT 0",
     ),
+    (
+        "posts",
+        "origem",
+        # De onde veio o post. O repasse por tema sai do mesmo espelho do destino
+        # fixo e cai na mesma prioridade, mas nao tem a isencao de intervalo do
+        # espelho de destino fixo -- e a fila precisa saber qual e qual.
+        #
+        # DEFAULT '' deixa todo post existente como era: ordem e isencao iguais.
+        "ALTER TABLE posts ADD COLUMN origem TEXT NOT NULL DEFAULT ''",
+    ),
 ]
 
 # Segundos que uma conexao espera por um lock antes de desistir.
@@ -175,6 +189,14 @@ BUSY_TIMEOUT_SECONDS = 5.0
 
 # A faixa da publicacao espelhada (ver `espelho`): acima de todas as outras.
 PRIORIDADE_ESPELHO = 2
+
+# `posts.origem` do repasse por tema: a oferta de outro grupo que vai para o
+# grupo nosso do assunto dela, e nao para um destino fixo.
+ORIGEM_TEMA = "tema"
+
+# Quanto tempo o mesmo produto fica sem voltar ao mesmo grupo (ver
+# `repetido_nas_ultimas_horas`).
+HORAS_SEM_REPETIR = 2.0
 
 
 def now() -> datetime:
@@ -506,6 +528,7 @@ def create_post(
     verified: bool = True,
     grupo_jid: str = "",
     prioridade: int = 0,
+    origem: str = "",
 ) -> int:
     """Enfileira um post.
 
@@ -515,13 +538,15 @@ def create_post(
 
     `prioridade` maior sai antes na fila de entrega. Quem decide a faixa de cada
     post e `pipeline._prioridade_do_post`; o padrao 0 e o que nos escolhemos.
+
+    `origem` vazia e o post de sempre; `ORIGEM_TEMA` marca o repasse por tema.
     """
     cursor = conn.execute(
         """
         INSERT INTO posts (product_id, price, baseline, discount_pct, copy,
-                           image_url, verified, grupo_jid, prioridade,
+                           image_url, verified, grupo_jid, prioridade, origem,
                            status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
         """,
         (
             product_id,
@@ -533,6 +558,7 @@ def create_post(
             1 if verified else 0,
             grupo_jid,
             prioridade,
+            origem,
             _iso(now()),
         ),
     )
@@ -1034,6 +1060,38 @@ def repetido_hoje(
     return menor is not None and preco >= menor - _MEIO_CENTAVO
 
 
+def repetido_nas_ultimas_horas(
+    conn: sqlite3.Connection,
+    grupo_jid: str,
+    product_id: str,
+    titulo: str,
+    horas: float = HORAS_SEM_REPETIR,
+    fila_a_partir_de: int | None = None,
+) -> bool:
+    """O mesmo produto chegou a este grupo nas ultimas `horas`, ou espera na fila.
+
+    E a regra do repasse por tema: nao importa o preco, so o tempo. Conta o que
+    saiu e o que ainda espera; expirado e falho nao chegaram ao grupo. Com
+    `fila_a_partir_de`, so conta da fila o que tem essa prioridade ou mais (o
+    espelho de destino fixo, que o repasse por tema nao pode atropelar).
+
+    O recorte do que saiu e o de `_SAIU_HOJE`, com o limite em horas no lugar da
+    meia-noite. Compara o texto ISO, como o resto do arquivo: `sent_at` e gravado
+    por `_iso(now())`, e `datetime('now', ...)` do SQLite tem outro formato.
+    """
+    chaves = set(_chaves(product_id, titulo))
+    na_fila = _NA_FILA
+    args: list = [grupo_jid, _iso(now() - timedelta(hours=horas))]
+    if fila_a_partir_de is not None:
+        na_fila += " AND po.prioridade >= ?"
+        args.append(fila_a_partir_de)
+    sql = f"{_POSTS_COM_TITULO}po.grupo_jid = ? AND (({_SAIU_HOJE}) OR ({na_fila}))"
+    return any(
+        chaves & set(_chaves(linha["product_id"], linha["title"]))
+        for linha in conn.execute(sql, args)
+    )
+
+
 def mais_barato_hoje(
     precos: dict[tuple[str, str], float], product_id: str, titulo: str, preco: float
 ) -> bool:
@@ -1167,11 +1225,15 @@ def pending_posts(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     prioridade 1 e passa na frente do que ja estava esperando, a comida e a
     fonte prioritaria entram com -1 e saem por ultimo. Todo o resto tem
     prioridade 0, e dentro de cada faixa a ordem continua sendo a de chegada.
-    Acima de todas fica o espelho (`PRIORIDADE_ESPELHO`).
+    Acima de todas fica o espelho (`PRIORIDADE_ESPELHO`). Na mesma faixa, o
+    espelho de destino fixo sai antes do repasse por tema (`origem = 'tema'`):
+    ele e o que nao espera o intervalo do grupo, e nao pode ficar atras de um
+    post que espera.
     """
     return conn.execute(
-        "SELECT id, copy, image_url, grupo_jid, prioridade FROM posts "
-        "WHERE status = 'pending' ORDER BY prioridade DESC, created_at"
+        "SELECT id, copy, image_url, grupo_jid, prioridade, origem FROM posts "
+        "WHERE status = 'pending' "
+        "ORDER BY prioridade DESC, origem = 'tema', created_at"
     ).fetchall()
 
 

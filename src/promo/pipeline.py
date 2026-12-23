@@ -55,6 +55,7 @@ from .config import (
 )
 from .copywriter import Copywriter, com_convite, fallback_copy
 from .db import (
+    ORIGEM_TEMA,
     PRIORIDADE_ESPELHO,
     CATEGORIA,
     categories_in_cooldown,
@@ -3319,18 +3320,21 @@ def _gap_minimo_global() -> float:
 
 
 def destinos_sem_intervalo(path: Path | None = None) -> set[str]:
-    """Grupos nossos em que o espelho sai sem esperar o intervalo do grupo.
+    """Grupos nossos em que o espelho de destino fixo sai sem esperar o intervalo.
 
     Pedido do dono em 29/11/2026 para o Maeno e o Beleza da Luh: tudo o que
     postam tem que sair, e os 15 minutos dos tematicos deixavam 4 por hora.
     Continua valendo o intervalo entre dois envios quaisquer.
+
+    O destino `"tema"` nao e um grupo: manda cada oferta ao grupo do assunto
+    dela, e esse repasse nunca tem a isencao (ver `drip_once`).
     """
     path = path or ROOT / "watchlist.json"
     dados = json.loads(path.read_text(encoding="utf-8"))
     return {
         g["destino"]
         for g in dados.get("grupos_espelho") or []
-        if g.get("sem_intervalo") and g.get("destino")
+        if g.get("sem_intervalo") and g.get("destino") and g["destino"] != "tema"
     }
 
 
@@ -3376,6 +3380,10 @@ def drip_once(delivery=None) -> str:
     prioridade e depois chegada, entao o repasse de outro grupo sai na frente, e a comida e
     a fonte prioritaria por ultimo (ver `_prioridade_do_post`).
 
+    So o espelho de destino fixo, num grupo de `destinos_sem_intervalo`, sai sem
+    esperar o intervalo do grupo. O repasse por tema (`origem = 'tema'`) espera
+    sempre, e na fila fica atras do espelho fixo da mesma faixa.
+
     Estado so no banco -- ultimo envio de cada grupo e a contagem da janela --,
     de proposito: com o container reiniciando, o ritmo continua de onde parou.
 
@@ -3411,9 +3419,10 @@ def drip_once(delivery=None) -> str:
             livres = destinos_sem_intervalo()
             for jid, linha in cabecas.items():
                 espelhada = linha["prioridade"] >= PRIORIDADE_ESPELHO
+                isento = espelhada and jid in livres and linha["origem"] != ORIGEM_TEMA
                 do_grupo = segundos_desde_ultimo_envio(conn, jid)
                 if (
-                    not (espelhada and jid in livres)
+                    not isento
                     and do_grupo is not None
                     and do_grupo < _gap_minimo_do_grupo(jid)
                 ):
@@ -3426,7 +3435,7 @@ def drip_once(delivery=None) -> str:
                 # Quem sai sem intervalo nao fura tambem a fila entre os grupos:
                 # concorreria a todo envio e o Geral e os outros quase nao
                 # sairiam. Ele fica com as vagas que sobram, por tempo de espera.
-                fura = espelhada and jid not in livres
+                fura = espelhada and not isento
                 elegiveis.append(((fura, espera), linha))
 
         if not elegiveis:
