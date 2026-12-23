@@ -1290,3 +1290,14 @@ def test_sem_tema_com_preco_sem_cifrao_vai_ao_geral(por_tema):
     assert geral["grupo_jid"] == ""
     assert geral["price"] == 13.12
     assert meta_da_mensagem(por_tema, "M1") == "enfileirada"
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Cupom por 5,00 de desconto\nPor: R$ 63",
+        "Frete por 12,50\nPOR R$ 63,00",
+    ],
+)
+def test_valor_com_cifrao_ganha_de_decimal_solto_depois_de_por(texto):
+    assert espelho._precos_anunciados(texto) == (63.0, 0.0)

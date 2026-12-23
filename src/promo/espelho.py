@@ -516,7 +516,10 @@ def _valor_lido(achado: re.Match[str]) -> float:
 
 def _precos_anunciados(texto: str) -> tuple[float, float]:
     """(preco, riscado) da mensagem. (0, 0) quando nao ha um preco claro."""
-    for achado in PRECO_ANUNCIADO.finditer(texto):
+    # Primeiro os valores com "R$": "Frete por 12,50" antes de "POR R$ 63" nao
+    # e o preco. O decimal solto so vale quando nenhum "R$" serve.
+    achados = sorted(PRECO_ANUNCIADO.finditer(texto), key=lambda a: a.group(1) is None)
+    for achado in achados:
         depois = texto[achado.end() : achado.end() + 14]
         if DESCONTO_DEPOIS.match(depois):
             continue
