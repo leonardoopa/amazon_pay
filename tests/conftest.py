@@ -72,10 +72,11 @@ def sem_janela_de_silencio(monkeypatch):
 def ml_sem_bloqueio():
     """A contagem de recusas do ML e do processo: um teste nao herda a do outro."""
     from promo import espelho
-    from promo.sources import mercadolivre, ml_ofertas
+    from promo.sources import ml_linkbuilder, mercadolivre, ml_ofertas
 
     mercadolivre.PRECOS.zerar()
     ml_ofertas.PAGINAS.zerar()
+    ml_linkbuilder.esquecer_recusas()
     espelho.PAGINAS_SOCIAIS.zerar()
 
 

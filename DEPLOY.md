@@ -705,6 +705,11 @@ docker compose up -d
 
 Enquanto isso, o bot volta ao fluxo manual do `promo link` em vez de quebrar.
 
+Com o cookie recusado (`createLink recusou a sessao` no log), o Link Builder não
+insiste: faz uma tentativa a cada `ML_BLOQUEIO_PAUSA_MINUTOS` (60) e avisa uma
+vez por pausa. Cookie novo no `.env` não espera a pausa — outro cookie é outra
+chave.
+
 **Reboot.** O `restart: unless-stopped` no compose e o `systemctl enable docker`
 do passo 1 fazem tudo voltar sozinho.
 

@@ -17,15 +17,25 @@ O que isso implica, e que o codigo assume:
 - O cookie e a conta inteira, nao so o painel. Ele mora no .env (gitignored) e
   nunca aparece em log: as mensagens daqui citam o nome da variavel, nunca o
   valor.
+- Sessao recusada nao se insiste. Em 22/12/2026 o ML recusava o cookie desde
+  05/12 e o bot repetia tres requisicoes por oferta, 2.268 avisos em 24 horas.
+  A recusa fica anotada no processo, por cookie, e as chamadas esperam. Passada
+  a pausa, uma so vai de sonda. Cookie recapturado e outro cookie: nao espera.
+  Isto so espera. Nao ha proxy nem troca de agente para passar pela recusa.
 """
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
+import threading
+import time
 from dataclasses import dataclass
 
 import httpx
+
+from ..config import ml_bloqueio_pausa_minutos
 
 PAINEL = "https://www.mercadolivre.com.br/afiliados/linkbuilder"
 ENDPOINT = (
@@ -44,11 +54,36 @@ USER_AGENT = (
 # nao guardado no .env.
 CSRF_META = re.compile(r'name="csrf-token"\s+content="([^"]+)"')
 
+# Os status em que o ML diz "esta sessao nao". Na pagina do painel o 429 conta
+# tambem: pedir de novo so alonga a recusa.
+RECUSA_DE_SESSAO = (401, 403)
+
 log = logging.getLogger("promo")
 
 
 class SessionExpired(RuntimeError):
     """O cookie do painel nao vale mais; so recapturando no navegador."""
+
+
+class SessaoSuspensa(SessionExpired):
+    """A chamada nao foi feita: o ML recusou este cookie e ele esta em pausa.
+
+    Quem chama nao deve avisar no log: o erro ja foi registrado uma vez.
+    """
+
+
+# Do modulo e nao da instancia: `build_sources` cria fontes novas a cada rodada
+# e o ciclo rapido roda em outra thread. A chave e o cookie (guardado so como
+# hash), entao recapturar o cookie e voltar a pedir sao a mesma coisa.
+_TRAVA_RECUSAS = threading.Lock()
+_RECUSAS: dict[str, float] = {}  # hash do cookie -> quando foi recusado
+_relogio = time.monotonic
+
+
+def esquecer_recusas() -> None:
+    """Estado de processo recem-iniciado."""
+    with _TRAVA_RECUSAS:
+        _RECUSAS.clear()
 
 
 @dataclass(frozen=True)
@@ -75,6 +110,44 @@ class LinkBuilder:
         )
         self._csrf: str | None = None
         self._sessao_morta: str | None = None
+        self._chave = hashlib.sha256(cookie.encode()).hexdigest()[:16]
+
+    # ---------- sessao recusada ----------
+
+    def _pedir(self) -> None:
+        """Chamar antes de falar com o painel. Levanta `SessaoSuspensa` na pausa.
+
+        Passada a pausa, quem chega primeiro leva a sonda: a pausa recomeca ja
+        na saida, e enquanto a sonda esta no ar as outras chamadas esperam.
+        """
+        with _TRAVA_RECUSAS:
+            desde = _RECUSAS.get(self._chave)
+            if desde is None:
+                return
+            agora = _relogio()
+            if agora < desde + ml_bloqueio_pausa_minutos() * 60:
+                raise SessaoSuspensa(
+                    "O Link Builder esta em pausa: o Mercado Livre recusou a sessao. "
+                    "Recapture ML_AFFILIATE_COOKIE (veja o README)."
+                )
+            _RECUSAS[self._chave] = agora
+
+    def _recusada(self, motivo: str) -> None:
+        """O ML recusou este cookie: anota e avisa uma vez por pausa."""
+        with _TRAVA_RECUSAS:
+            _RECUSAS[self._chave] = _relogio()
+        log.error(
+            "Link Builder sem sessao: %s Novas tentativas a cada %g min, ate "
+            "recapturar ML_AFFILIATE_COOKIE (veja o README).",
+            motivo,
+            ml_bloqueio_pausa_minutos(),
+        )
+
+    def _aceita(self) -> None:
+        with _TRAVA_RECUSAS:
+            voltou = _RECUSAS.pop(self._chave, None) is not None
+        if voltou:
+            log.info("Link Builder voltou a responder. Chamadas retomadas.")
 
     def _token(self, forcar: bool = False) -> str:
         # A sessao morta e lembrada: sem isso, uma rodada com 5 ofertas baixava
@@ -97,6 +170,9 @@ class LinkBuilder:
                 f"O painel de afiliados respondeu {response.status_code}. "
                 "Recapture ML_AFFILIATE_COOKIE (veja o README)."
             )
+            # So recusa de sessao pausa o cookie. Erro de servidor passa sozinho.
+            if response.status_code in (*RECUSA_DE_SESSAO, 429):
+                self._recusada(self._sessao_morta)
             raise SessionExpired(self._sessao_morta)
 
         achado = CSRF_META.search(response.text)
@@ -108,6 +184,7 @@ class LinkBuilder:
             )
             # Deslogado o ML serve a pagina de login, que tambem e 200 -- entao
             # a ausencia do token e o sinal confiavel, nao o status.
+            self._recusada(self._sessao_morta)
             raise SessionExpired(self._sessao_morta)
 
         self._sessao_morta = None
@@ -132,17 +209,25 @@ class LinkBuilder:
         if not urls:
             return LinkResult({}, {})
 
+        self._pedir()
         response = self._post(urls)
-        if response.status_code in (401, 403):
+        if response.status_code in RECUSA_DE_SESSAO:
             # Token velho e sessao morta dao o mesmo status. Tenta renovar o
             # token uma vez; se o cookie e que morreu, o _token avisa direito.
             self._token(forcar=True)
             response = self._post(urls)
+            if response.status_code in RECUSA_DE_SESSAO:
+                motivo = f"createLink recusou a sessao ({response.status_code})."
+                self._recusada(motivo)
+                raise SessionExpired(
+                    f"{motivo} Recapture ML_AFFILIATE_COOKIE (veja o README)."
+                )
 
         if response.status_code >= 400:
             raise RuntimeError(
                 f"createLink recusou ({response.status_code}): {response.text[:200]}"
             )
+        self._aceita()
 
         gerados: dict[str, str] = {}
         recusados: dict[str, str] = {}
