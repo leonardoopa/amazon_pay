@@ -94,7 +94,12 @@ from .sources.amazon_grupo import (
     _precos_da_mensagem,
     asin_do_link,
 )
-from .sources.amazon_link import PRODUTO, link_de_afiliado
+from .sources.amazon_link import (
+    PRODUTO,
+    foto_existe,
+    imagem_do_asin,
+    link_de_afiliado,
+)
 from .sources.grupo_wa import (
     Pista,
     _texto_da_mensagem,
@@ -317,6 +322,28 @@ def _registrar_produto(offer: Offer) -> None:
                 visto,
             ),
         )
+
+
+def _foto_do_produto(offer: Offer) -> str:
+    """A foto do catalogo, para a mensagem que chegou sem foto nenhuma.
+
+    Medido em 23/12/2026: Economizei, Clube do Homem e Economi-Z mandam so
+    texto, e 66 posts sairam sem imagem na primeira hora do repasse por tema.
+    Vale a foto da pagina do produto, depois a que o banco guardou de outra
+    coleta, e por ultimo a da Amazon por ASIN quando ela existe de verdade. O
+    ensaio nao consulta a Amazon. "" quando nada disso tem foto.
+    """
+    if offer.image_url:
+        return offer.image_url
+    with _conectar() as conn:
+        linha = conn.execute(
+            "SELECT image_url FROM products WHERE id = ?", (offer.product_id,)
+        ).fetchone()
+    if linha and linha[0]:
+        return linha[0]
+    if offer.source == "amazon" and _CLONE is None and foto_existe(offer.external_id):
+        return imagem_do_asin(offer.external_id)
+    return ""
 
 
 def _completa(url: str) -> str:
@@ -813,6 +840,8 @@ def _processar_mensagem(
                     raise _Depois("foto nao baixou")
             else:
                 foto = FOTO_DO_ENSAIO
+        if not foto:
+            foto = _foto_do_produto(offer)
     except _Nunca as exc:
         with _conectar() as conn:
             set_meta(conn, chave, "recusada")
