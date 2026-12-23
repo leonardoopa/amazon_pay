@@ -18,6 +18,7 @@ from ..db import (
     save_affiliate_link,
 )
 from ..models import Offer
+from .ml_linkbuilder import SessaoSuspensa
 
 log = logging.getLogger("promo")
 
@@ -45,6 +46,10 @@ def resolve_affiliate_link(builder, offer: Offer) -> str | None:
 
     try:
         resultado = builder.create([offer.url])
+    except SessaoSuspensa as exc:
+        # Ja avisado uma vez por `ml_linkbuilder`; um aviso por oferta so afoga o log.
+        log.debug("Link Builder em pausa para %s: %s", offer.external_id, exc)
+        return None
     except Exception as exc:  # noqa: BLE001 - painel fora do ar segura a oferta,
         # nao derruba a rodada. Sem link o post nao renderia comissao nenhuma.
         log.warning("Link Builder falhou para %s: %s", offer.external_id, exc)
