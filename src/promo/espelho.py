@@ -28,6 +28,10 @@ Em todo post que o espelho cria vale a regra das 2 horas (pedido do dono em
 22/12/2026): o mesmo produto nao entra na fila de um grupo que o recebeu, ou o
 espera, nas ultimas 2 horas. O preco nao conta. Publicacao que fica sem nenhum
 destino e anotada como "sem destino" e nao volta.
+
+`ensaiar` (`promo espelho-ensaio`) mostra onde cada mensagem recente iria, pelo
+mesmo caminho de `espelhar`, mas sobre uma copia do banco em memoria: nada e
+gravado, o painel de links nao e consultado e nenhuma foto e baixada.
 """
 
 from __future__ import annotations
@@ -37,7 +41,10 @@ import html
 import json
 import logging
 import re
+import sqlite3
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -52,6 +59,7 @@ from .config import (
     MercadoLivreConfig,
     MissingConfig,
     amazon_partner_tag,
+    db_path,
     group_invite_url,
     post_max_age_minutes,
 )
@@ -59,7 +67,9 @@ from .copywriter import com_convite
 from .db import (
     ORIGEM_TEMA,
     PRIORIDADE_ESPELHO,
+    SCHEMA,
     affiliate_blocked,
+    affiliate_link,
     connect,
     create_post,
     get_meta,
@@ -153,6 +163,10 @@ PRIORIDADE_NO_GERAL = 1
 DESTINO_POR_TEMA = "tema"
 # Comeco do ID das paginas da Amazon que nao sao um produto (cupons, selecoes).
 PREFIXO_DE_PAGINA = "pagina-"
+# No ensaio o painel de links nao e consultado: o produto sem link nosso ja
+# registrado sai com este, e a foto do grupo nao e baixada.
+LINK_DO_ENSAIO = "https://meli.la/ENSAIO"
+FOTO_DO_ENSAIO = "(foto do grupo)"
 
 DOMINIOS_ML = ("meli.la", "mercadolivre.com.br", "mercadolivre.com")
 DOMINIOS_AMAZON = ("amazon.com.br", "amzn.to", "a.co", "link.amazon", "amzlinks.in")
@@ -164,6 +178,21 @@ _LINKS: dict[str, tuple[float, Any]] = {}
 
 def esquecer_links() -> None:
     _LINKS.clear()
+
+
+# A copia do banco em memoria enquanto `ensaiar` roda; fora dele, None. O ensaio
+# e do processo da CLI, e nao de quem chama: o daemon nunca o ativa.
+_CLONE: sqlite3.Connection | None = None
+
+
+@contextmanager
+def _conectar() -> Iterator[sqlite3.Connection]:
+    """O banco do bot, ou a copia dele quando um ensaio esta rodando."""
+    if _CLONE is None:
+        with connect() as conn:
+            yield conn
+    else:
+        yield _CLONE
 
 
 def _lembrado(chave: str, calcular: Callable[[], T]) -> T:
@@ -226,7 +255,7 @@ def _registrar_produto(offer: Offer) -> None:
     escreveu, e nao pode entrar no historico que mede desconto.
     """
     visto = datetime.now(timezone.utc).isoformat()
-    with connect() as conn:
+    with _conectar() as conn:
         conn.execute(
             """
             INSERT OR IGNORE INTO products (id, source, external_id, title, url,
@@ -319,15 +348,27 @@ def _pagina_da_amazon(url: str, tag: str, titulo: str) -> tuple[Offer, str]:
     return offer, nosso
 
 
+def _link_guardado(offer: Offer) -> str | None:
+    with _conectar() as conn:
+        return affiliate_link(conn, offer.product_id)
+
+
 def _link_do_ml(builder, offer: Offer, url: str) -> str:
     _registrar_produto(offer)
-    link = resolve_affiliate_link(builder, offer)
+    # No ensaio so vale o que o banco ja sabe: `resolve_affiliate_link` abriria o
+    # banco de verdade, e com um builder iria ao painel.
+    if _CLONE is None:
+        link = resolve_affiliate_link(builder, offer)
+    else:
+        link = _link_guardado(offer)
     if link:
         return link
-    with connect() as conn:
+    with _conectar() as conn:
         motivo = affiliate_blocked(conn, offer.product_id)
     if motivo:
         raise _Nunca(f"{url} fora do programa de afiliados: {motivo}")
+    if _CLONE is not None:
+        return LINK_DO_ENSAIO
     raise _Depois(f"sem link de afiliado para {url}")
 
 
@@ -641,6 +682,70 @@ def _publicar(
 _AVISADAS: set[str] = set()
 
 
+@dataclass(frozen=True)
+class _Resultado:
+    """O que aconteceu com uma mensagem do grupo-fonte."""
+
+    # "enfileirada", "sem destino", "recusada" (nunca sai) ou "depois" (tenta de
+    # novo na proxima leitura).
+    estado: str
+    offer: Offer | None = None
+    destinos: tuple[str, ...] = ()
+    motivos: tuple[str, ...] = ()
+
+
+def _quando(registro: dict) -> int:
+    return int(registro.get("messageTimestamp") or 0)
+
+
+def _chave_da_mensagem(grupo: dict, registro: dict) -> str:
+    return f"espelho:{grupo['jid']}:{(registro.get('key') or {}).get('id')}"
+
+
+def _desde(registros: list[dict], corte: float) -> list[dict]:
+    """As mensagens com id e com texto ou foto, de `corte` em diante, em ordem.
+
+    Fica de fora a reacao e o aviso de sistema.
+    """
+    return [
+        registro
+        for registro in sorted(registros, key=_quando)
+        if (registro.get("key") or {}).get("id")
+        and _quando(registro) >= corte
+        and (_texto_da_mensagem(registro) or tem_foto(registro))
+    ]
+
+
+def _processar_mensagem(
+    grupo: dict, registro: dict, config, builder, regras: _Regras
+) -> _Resultado:
+    """Troca os links, pega a foto e enfileira. Anota o que houve na meta."""
+    chave = _chave_da_mensagem(grupo, registro)
+    try:
+        novo, offer, foto = _trocar_links(_texto_da_mensagem(registro), builder, grupo)
+        if tem_foto(registro):
+            if _CLONE is None:
+                foto = baixar_foto(
+                    config.base_url, config.instance, config.api_key, registro
+                )
+                if not foto:
+                    raise _Depois("foto nao baixou")
+            else:
+                foto = FOTO_DO_ENSAIO
+    except _Nunca as exc:
+        with _conectar() as conn:
+            set_meta(conn, chave, "recusada")
+        return _Resultado("recusada", motivos=(str(exc),))
+    except Exception as exc:  # noqa: BLE001 - inclui `_Depois`
+        return _Resultado("depois", motivos=(str(exc),))
+
+    with _conectar() as conn:
+        recebeu, motivos = _publicar(conn, grupo, offer, novo, foto, regras)
+        estado = "enfileirada" if recebeu else "sem destino"
+        set_meta(conn, chave, estado)
+    return _Resultado(estado, offer, tuple(recebeu), tuple(motivos))
+
+
 def espelhar() -> int:
     """Le os grupos espelhados e enfileira o que e novo. Devolve quantos.
 
@@ -670,54 +775,130 @@ def espelhar() -> int:
             log.warning("Nao consegui ler o grupo %s: %s", nome, exc)
             continue
 
-        for registro in sorted(
-            registros, key=lambda r: int(r.get("messageTimestamp") or 0)
-        ):
-            id_msg = (registro.get("key") or {}).get("id")
-            texto = _texto_da_mensagem(registro)
-            if not id_msg or int(registro.get("messageTimestamp") or 0) < corte:
-                continue
-            if not texto and not tem_foto(registro):
-                continue  # reacao, aviso de sistema
-            chave = f"espelho:{grupo['jid']}:{id_msg}"
-            with connect() as conn:
+        for registro in _desde(registros, corte):
+            id_msg = registro["key"]["id"]
+            chave = _chave_da_mensagem(grupo, registro)
+            with _conectar() as conn:
                 if get_meta(conn, chave):
                     continue
 
-            try:
-                novo, offer, foto = _trocar_links(texto, builder, grupo)
-                if tem_foto(registro):
-                    foto = baixar_foto(
-                        config.base_url, config.instance, config.api_key, registro
-                    )
-                    if not foto:
-                        raise _Depois("foto nao baixou")
-            except _Nunca as exc:
-                log.warning("%s: mensagem %s nao espelhada: %s", nome, id_msg, exc)
-                with connect() as conn:
-                    set_meta(conn, chave, "recusada")
-                continue
-            except Exception as exc:  # noqa: BLE001 - inclui `_Depois`
-                if chave not in _AVISADAS:
-                    _AVISADAS.add(chave)
-                    log.warning(
-                        "%s: mensagem %s ainda nao espelhada, tento de novo: %s",
-                        nome,
-                        id_msg,
-                        exc,
-                    )
-                continue
-
-            with connect() as conn:
-                recebeu, motivos = _publicar(conn, grupo, offer, novo, foto, regras)
-                set_meta(conn, chave, "enfileirada" if recebeu else "sem destino")
-            if recebeu:
+            resultado = _processar_mensagem(grupo, registro, config, builder, regras)
+            motivo = "; ".join(resultado.motivos)
+            if resultado.estado == "enfileirada":
                 total += 1
-            else:
-                log.info(
-                    "%s: mensagem %s sem destino: %s", nome, id_msg, "; ".join(motivos)
+            elif resultado.estado == "sem destino":
+                log.info("%s: mensagem %s sem destino: %s", nome, id_msg, motivo)
+            elif resultado.estado == "recusada":
+                log.warning("%s: mensagem %s nao espelhada: %s", nome, id_msg, motivo)
+            elif chave not in _AVISADAS:
+                _AVISADAS.add(chave)
+                log.warning(
+                    "%s: mensagem %s ainda nao espelhada, tento de novo: %s",
+                    nome,
+                    id_msg,
+                    motivo,
                 )
 
     if total:
         log.info("Espelho: %d publicacao(oes) na fila.", total)
     return total
+
+
+@dataclass(frozen=True)
+class LinhaDoEnsaio:
+    """Uma mensagem do grupo-fonte e o que o espelho faria com ela."""
+
+    grupo: str
+    quando: datetime  # hora local, do `messageTimestamp`
+    titulo: str
+    destinos: tuple[str, ...]
+    motivo: str  # o que barrou, no todo ou em parte; vazio quando nada barrou
+
+
+def _backup_de(endereco: str, destino: sqlite3.Connection) -> None:
+    origem = sqlite3.connect(endereco, uri=True)
+    try:
+        origem.backup(destino)
+    finally:
+        origem.close()
+
+
+def _copiar_banco() -> sqlite3.Connection:
+    """Uma copia em memoria do banco, aberto so para leitura.
+
+    Sem o arquivo (maquina nova) a copia nasce vazia, com o schema do bot.
+    """
+    copia = sqlite3.connect(":memory:")
+    copia.row_factory = sqlite3.Row
+    caminho = db_path()
+    if caminho.exists():
+        endereco = caminho.as_uri()
+        try:
+            _backup_de(f"{endereco}?mode=ro", copia)
+        except sqlite3.OperationalError:
+            # O banco esta em WAL e ninguem o tem aberto: nao ha `-wal` nem `-shm`,
+            # e quem abre so para ler nao os cria. Sem escritor, o arquivo inteiro
+            # e o que vale.
+            _backup_de(f"{endereco}?immutable=1", copia)
+    else:
+        copia.executescript(SCHEMA)
+    copia.execute("PRAGMA foreign_keys = ON")
+    return copia
+
+
+def ensaiar(horas: float = 3.0, filtro: str = "") -> list[LinhaDoEnsaio]:
+    """Onde iria cada mensagem das ultimas `horas` dos grupos espelhados.
+
+    Roda `_processar_mensagem`, o mesmo caminho de `espelhar`, sobre uma copia do
+    banco: a cota, a regra das 2 horas e a fila valem como valem la, e nada
+    chega ao banco de verdade. Nao usa o painel de links (o link que falta vira
+    `LINK_DO_ENSAIO`) nem baixa foto. Ignora a janela de silencio e a meta das
+    mensagens ja tratadas, para mostrar tambem o que o espelho ja leu.
+
+    `filtro` e parte do nome do grupo-fonte, sem diferenciar maiuscula.
+    """
+    global _CLONE
+    procurado = filtro.strip().lower()
+    espelhos = [
+        g for g in load_espelhos() if procurado in (g.get("nome") or g["jid"]).lower()
+    ]
+    if not espelhos:
+        return []
+    config = _config_da_evolution()
+    regras = _carregar_regras()
+    corte = (datetime.now(timezone.utc) - timedelta(hours=horas)).timestamp()
+    linhas: list[LinhaDoEnsaio] = []
+
+    copia = _copiar_banco()
+    _CLONE = copia
+    try:
+        for grupo in espelhos:
+            nome = grupo.get("nome") or grupo["jid"]
+            registros = ler_mensagens(
+                config.base_url, config.instance, config.api_key, grupo["jid"], 50
+            )
+            for registro in _desde(registros, corte):
+                resultado = _processar_mensagem(grupo, registro, config, None, regras)
+                if resultado.offer:
+                    titulo = resultado.offer.title
+                else:
+                    titulo = titulo_da_mensagem(
+                        _texto_da_mensagem(registro),
+                        int(grupo.get("titulo_na_linha") or 1),
+                    )
+                motivo = "; ".join(resultado.motivos)
+                if resultado.estado == "depois":
+                    motivo = f"tento de novo: {motivo}"
+                linhas.append(
+                    LinhaDoEnsaio(
+                        nome,
+                        datetime.fromtimestamp(_quando(registro)),
+                        titulo,
+                        resultado.destinos,
+                        motivo,
+                    )
+                )
+    finally:
+        _CLONE = None
+        copia.close()
+    return linhas
