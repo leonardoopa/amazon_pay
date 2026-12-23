@@ -128,11 +128,24 @@ _relogio = time.monotonic
 # do preco e do nome; o texto publicado continua como veio.
 INVISIVEIS = re.compile("[\u200b-\u200f\u2060-\u2064\ufeff]")
 # O preco anunciado e o que vem depois do "por": valor de cupom, compra minima e
-# teto de desconto aparecem na mesma mensagem.
+# teto de desconto aparecem na mesma mensagem. Com "R$" vale qualquer valor; sem
+# "R$" (Economi-Z escreve "*POR 19,90*") so vale com centavos, para "Leve 3 por 2
+# unidades" nao virar preco de R$ 2. Nos dois regex, o grupo 1 e o valor com "R$"
+# e o grupo 2 o valor sem "R$".
+NUMERO = r"(?:\d{1,3}(?:\.\d{3})+|\d+)"
+ANUNCIADO_SEM_CIFRAO = r"(" + NUMERO + r",\d{2})(?!\d)"
 PRECO_ANUNCIADO = re.compile(
-    r"\bpor\b(?:\W|apenas|somente|s[oó]\b){0,12}" + DINHEIRO.pattern, re.I
+    r"\bpor\b(?:\W|apenas|somente|s[oó]\b){0,12}"
+    r"(?:" + DINHEIRO.pattern + "|" + ANUNCIADO_SEM_CIFRAO + ")",
+    re.I,
 )
-PRECO_RISCADO = re.compile(r"\bde\b\W{0,6}" + DINHEIRO.pattern, re.I)
+# O riscado vem depois do "de". Sem "R$" ("~DE 39~", "De: 179") vale inteiro ou com
+# centavos, desde que nada de texto venha colado depois: "Kit de 12 Meias", "de
+# 500ml" e "Desconto de 15%" nao sao preco riscado.
+RISCADO_SEM_CIFRAO = r"(" + NUMERO + r"(?:,\d{2})?)(?![,.]?\d)(?!\s*[\w%])"
+PRECO_RISCADO = re.compile(
+    r"\bde\b\W{0,6}(?:" + DINHEIRO.pattern + "|" + RISCADO_SEM_CIFRAO + ")", re.I
+)
 # Logo depois do valor: parcela ou desconto, e nao o preco.
 PARCELA_DEPOIS = re.compile(r"^\W*(?:em\s+)?\d{1,2}\s*x\b", re.I)
 DESCONTO_DEPOIS = re.compile(r"^\W*off\b", re.I)
@@ -496,6 +509,11 @@ def _trocar_links(
     return novo, (anunciados or produtos)[0], fotos[0] if fotos else ""
 
 
+def _valor_lido(achado: re.Match[str]) -> float:
+    """O valor que PRECO_ANUNCIADO ou PRECO_RISCADO achou, com ou sem "R$"."""
+    return _para_float(achado.group(1) or achado.group(2))
+
+
 def _precos_anunciados(texto: str) -> tuple[float, float]:
     """(preco, riscado) da mensagem. (0, 0) quando nao ha um preco claro."""
     for achado in PRECO_ANUNCIADO.finditer(texto):
@@ -504,9 +522,9 @@ def _precos_anunciados(texto: str) -> tuple[float, float]:
             continue
         if PARCELA_DEPOIS.match(depois):
             return 0.0, 0.0
-        preco = _para_float(achado.group(1))
-        riscados = PRECO_RISCADO.findall(texto[: achado.start()])
-        antes = _para_float(riscados[-1]) if riscados else 0.0
+        preco = _valor_lido(achado)
+        riscados = list(PRECO_RISCADO.finditer(texto[: achado.start()]))
+        antes = _valor_lido(riscados[-1]) if riscados else 0.0
         return preco, antes if antes > preco else 0.0
     if CUPOM_OU_PARCELA.search(texto):
         return 0.0, 0.0

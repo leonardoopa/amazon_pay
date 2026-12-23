@@ -1217,3 +1217,76 @@ def test_copia_mais_barata_no_geral_em_menos_de_2_horas_nao_sai(por_tema):
 
     assert [p["copy"] for p in do_geral(por_tema)] == ["do bot"]
     assert len(do_grupo(por_tema, CASA)) == 1
+
+
+# ---------- preco sem "R$" (Economi-Z, @oreidapromobr) ----------
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [
+        (
+            "✅ *Coqueteleira 700ml Dark Lab*\n🔥 ~DE 39~ | *POR 19,90*\n🔗 https://x",
+            (19.9, 39.0),
+        ),
+        (
+            "🥔 *DuoPack Pringles Nacho 200g*\n🔥 *POR 19,90* _(9,95 cada)_\n🔗 https://x",
+            (19.9, 0.0),
+        ),
+        (
+            "✅ *Regata Nike*\n🔥 ~DE 129,99~ | *POR 56,99 no Pix*\n"
+            "🎟️ CUPOM: *TUDOPOR59*\n🔗 https://x",
+            (56.99, 129.99),
+        ),
+        (
+            "✅ *NIVEA MEN Roll-on*\n🔥 *POR 7,57* _(Mínimo: 4 un.)_\n"
+            "🎟️  Desconto de 15% na finalização\n🔗 https://x",
+            (7.57, 0.0),
+        ),
+        (
+            "Aspirador Wap Car Portátil 420ml 12v\nDe: 179 | Por: R$63 👑\nLink: https://x",
+            (63.0, 179.0),
+        ),
+        (
+            "Kit De 6 Pares Lupo De Meias Sapatilha\nDe: 89 | Por: R$38 👑\nLink: https://x",
+            (38.0, 89.0),
+        ),
+        ("TV Samsung\n~DE 2.999,00~ | *POR 1.299,90*", (1299.9, 2999.0)),
+    ],
+)
+def test_preco_sem_cifrao(texto, esperado):
+    assert espelho._precos_anunciados(texto) == esperado
+
+
+def test_inteiro_sem_cifrao_depois_de_por_nao_e_preco():
+    assert espelho._precos_anunciados("Leve 3 por 2 unidades\nR$ 50,00")[0] != 2.0
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        # Valor depois de "de" que e quantidade, medida ou porcentagem, e nao preco.
+        "Kit de 12 Meias\n🔥 *POR 9,90*",
+        "Desconto de 15% na finalizacao\n🔥 *POR 7,57*",
+        "Aspirador de 500ml\nPor: R$ 63",
+    ],
+)
+def test_de_com_quantidade_medida_ou_porcentagem_nao_e_riscado(texto):
+    assert espelho._precos_anunciados(texto)[1] == 0.0
+
+
+def test_sem_tema_com_preco_sem_cifrao_vai_ao_geral(por_tema):
+    por_tema["mensagens"] = [
+        mensagem(
+            texto="Gel Bio-Oil Incolor 50ml\n🔥 ~DE 36~ | *POR 13,12*\nhttps://meli.la/1",
+            id_msg="M1",
+            foto=False,
+        )
+    ]
+
+    assert espelho.espelhar() == 1
+
+    (geral,) = posts(por_tema)
+    assert geral["grupo_jid"] == ""
+    assert geral["price"] == 13.12
+    assert meta_da_mensagem(por_tema, "M1") == "enfileirada"
