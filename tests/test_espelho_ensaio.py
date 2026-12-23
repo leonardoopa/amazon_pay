@@ -155,6 +155,64 @@ def test_ensaio_le_o_banco_em_wal_que_ninguem_tem_aberto(ensaio, caminho):
     assert not Path(f"{caminho}-wal").exists()
 
 
+BANCO_ANTIGO = """
+CREATE TABLE products (
+    id TEXT PRIMARY KEY, source TEXT NOT NULL, external_id TEXT NOT NULL,
+    title TEXT NOT NULL, url TEXT NOT NULL, image_url TEXT, category TEXT,
+    first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL
+);
+CREATE TABLE posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id TEXT NOT NULL REFERENCES products(id),
+    price REAL NOT NULL, baseline REAL NOT NULL, discount_pct REAL NOT NULL,
+    copy TEXT NOT NULL, status TEXT NOT NULL, error TEXT,
+    created_at TEXT NOT NULL, sent_at TEXT
+);
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE affiliate_links (
+    product_id TEXT PRIMARY KEY REFERENCES products(id),
+    url TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE affiliate_blocked (
+    product_id TEXT PRIMARY KEY REFERENCES products(id),
+    reason TEXT NOT NULL, checked_at TEXT NOT NULL
+);
+"""
+
+
+def estrutura(caminho):
+    """(tabelas, colunas de posts) do arquivo, sem mudar nada nele."""
+    conn = sqlite3.connect(f"file:{caminho}?mode=ro", uri=True)
+    try:
+        tabelas = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+        colunas = {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
+        return tabelas, colunas
+    finally:
+        conn.close()
+
+
+def test_ensaio_migra_so_a_copia_de_um_banco_que_ainda_nao_tem_a_origem(
+    ensaio, tmp_path, monkeypatch
+):
+    """Antes do deploy o banco de producao nao tem `posts.origem`: o ensaio roda
+    mesmo assim, e o arquivo continua como estava."""
+    antigo = tmp_path / "antigo.db"
+    monkeypatch.setenv("DB_PATH", str(antigo))
+    conn = sqlite3.connect(antigo)
+    conn.executescript(BANCO_ANTIGO)
+    conn.commit()
+    conn.close()
+    antes = estrutura(antigo)
+    assert "origem" not in antes[1]
+    ensaio["titulos"][1] = AIR_FRYER
+    ensaio["mensagens"] = [oferta(1)]
+
+    (linha,) = espelho.ensaiar()
+
+    assert linha.destinos == ("Casa", "Geral")
+    assert estrutura(antigo) == antes
+
+
 def test_ensaio_nao_pede_link_ao_painel_nem_baixa_foto(ensaio):
     ensaio["titulos"][1] = AIR_FRYER
     ensaio["mensagens"] = [oferta(1, foto=True)]

@@ -231,15 +231,21 @@ def connect() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def aplicar_schema(conn: sqlite3.Connection) -> None:
+    """Deixa o banco da conexao com o schema de agora: tabelas e colunas novas.
+
+    A conexao precisa devolver linhas por nome (`sqlite3.Row`).
+    """
+    conn.executescript(SCHEMA)
+    for table, column, statement in MIGRATIONS:
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in existing:
+            conn.execute(statement)
+
+
 def init_db() -> None:
     with connect() as conn:
-        conn.executescript(SCHEMA)
-        for table, column, statement in MIGRATIONS:
-            existing = {
-                row["name"] for row in conn.execute(f"PRAGMA table_info({table})")
-            }
-            if column not in existing:
-                conn.execute(statement)
+        aplicar_schema(conn)
 
 
 def record_offer(conn: sqlite3.Connection, offer: Offer) -> None:

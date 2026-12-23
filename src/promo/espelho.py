@@ -67,9 +67,9 @@ from .copywriter import com_convite
 from .db import (
     ORIGEM_TEMA,
     PRIORIDADE_ESPELHO,
-    SCHEMA,
     affiliate_blocked,
     affiliate_link,
+    aplicar_schema,
     connect,
     create_post,
     get_meta,
@@ -826,7 +826,10 @@ def _backup_de(endereco: str, destino: sqlite3.Connection) -> None:
 def _copiar_banco() -> sqlite3.Connection:
     """Uma copia em memoria do banco, aberto so para leitura.
 
-    Sem o arquivo (maquina nova) a copia nasce vazia, com o schema do bot.
+    A copia ganha o schema de agora (`aplicar_schema`), como se o bot ja tivesse
+    subido na versao nova: o banco de producao pode ainda nao ter uma coluna que
+    o espelho usa, e o arquivo nao e tocado. Sem o arquivo (maquina nova) a copia
+    nasce vazia.
     """
     copia = sqlite3.connect(":memory:")
     copia.row_factory = sqlite3.Row
@@ -840,8 +843,7 @@ def _copiar_banco() -> sqlite3.Connection:
             # e quem abre so para ler nao os cria. Sem escritor, o arquivo inteiro
             # e o que vale.
             _backup_de(f"{endereco}?immutable=1", copia)
-    else:
-        copia.executescript(SCHEMA)
+    aplicar_schema(copia)
     copia.execute("PRAGMA foreign_keys = ON")
     return copia
 
