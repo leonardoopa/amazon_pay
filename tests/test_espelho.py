@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import timedelta
 
@@ -10,6 +11,7 @@ from conftest import ContextoDeConexao
 
 from promo import espelho
 from promo.db import PRIORIDADE_ESPELHO, create_post, now, pending_posts
+from promo.pipeline import GrupoDestino
 from promo.sources import grupo_wa
 from promo.sources.grupo_wa import Pista
 
@@ -122,9 +124,17 @@ def test_a_mesma_mensagem_sai_uma_vez_so(cenario):
     assert len(posts(cenario)) == 1
 
 
-def test_o_mesmo_produto_em_mensagem_nova_sai_de_novo(cenario):
+def test_o_mesmo_produto_em_mensagem_nova_espera_2_horas(cenario):
     espelho.espelhar()
     cenario["mensagens"] = [mensagem(id_msg="BBB")]
+    assert espelho.espelhar() == 0
+
+    enviado = (now() - timedelta(hours=3)).isoformat()
+    cenario["conn"].execute(
+        "UPDATE posts SET status = 'sent', sent_at = ?, created_at = ?",
+        (enviado, enviado),
+    )
+    cenario["mensagens"] = [mensagem(id_msg="CCC")]
     assert espelho.espelhar() == 1
 
 
@@ -679,7 +689,7 @@ def test_vaga_volta_quando_a_copia_expira_ou_envelhece(varias):
     assert numeros_no_geral(varias) == ["1", "2", "3", "4", "5"]
 
 
-def test_repetida_no_dia_nao_ocupa_vaga(varias):
+def test_repetida_em_2_horas_nao_ocupa_vaga(varias):
     varias["mensagens"] = [
         oferta_dela(1, id_msg="A"),
         oferta_dela(1, id_msg="B"),
@@ -692,8 +702,8 @@ def test_repetida_no_dia_nao_ocupa_vaga(varias):
 
     assert [(p["product_id"][-1], p["price"]) for p in do_geral(varias)] == [
         ("1", 50),
-        ("1", 40),
         ("2", 50),
+        ("3", 50),
     ]
 
 
@@ -844,6 +854,12 @@ def test_o_mesmo_link_em_outra_mensagem_nao_abre_a_pagina_de_novo(cenario, monke
     chamadas = _contando_produto_do_link(monkeypatch)
 
     assert espelho.espelhar() == 1
+    # A regra das 2 horas: o primeiro post precisa ter saido ha mais tempo.
+    enviado = (now() - timedelta(hours=3)).isoformat()
+    cenario["conn"].execute(
+        "UPDATE posts SET status = 'sent', sent_at = ?, created_at = ?",
+        (enviado, enviado),
+    )
     cenario["mensagens"] = [mensagem(id_msg="BBB")]
     assert espelho.espelhar() == 1
 
@@ -862,6 +878,12 @@ def test_o_mesmo_link_do_encurtador_abre_a_pagina_dele_uma_vez(luh, monkeypatch)
     monkeypatch.setattr(espelho, "_abrir_encurtador", contada)
 
     assert espelho.espelhar() == 1
+    # A regra das 2 horas: o primeiro post precisa ter saido ha mais tempo.
+    enviado = (now() - timedelta(hours=3)).isoformat()
+    luh["conn"].execute(
+        "UPDATE posts SET status = 'sent', sent_at = ?, created_at = ?",
+        (enviado, enviado),
+    )
     luh["mensagens"] = [mensagem(texto=TEXTO_LUH, id_msg="BBB", foto=False)]
     assert espelho.espelhar() == 1
 
@@ -962,3 +984,236 @@ def test_amazon_pelo_divulgador_leva_a_nossa_tag_e_o_titulo_da_linha_2(
     assert "divulgador" not in post["copy"]
     gravado = cenario["conn"].execute("SELECT title FROM products").fetchone()[0]
     assert gravado == "Smart TV Samsung 50 Crystal UHD 4K"
+
+
+# ---------- repasse por tema, regra das 2 horas e lista exclude ----------
+
+CASA = "120363400000000001@g.us"
+POR_TEMA = {
+    "nome": "Economizei",
+    "jid": "9@g.us",
+    "destino": "tema",
+    "geral_por_hora": 2,
+}
+AIR_FRYER = "Air Fryer Mondial 4 litros"
+
+
+@pytest.fixture
+def por_tema(cenario, monkeypatch):
+    """Um grupo-fonte no modo por tema, com tres grupos nossos e a lista exclude."""
+    monkeypatch.setattr(espelho, "load_espelhos", lambda: [POR_TEMA])
+    monkeypatch.setattr(
+        espelho,
+        "load_grupos",
+        lambda: [
+            GrupoDestino(jid="", nome="Geral"),
+            GrupoDestino(jid=CASA, nome="Casa", temas=("air fryer", "panela")),
+            GrupoDestino(
+                jid=MULHERES, nome="Mulheres", temas=("body splash",), exclui=("cueca",)
+            ),
+        ],
+    )
+    monkeypatch.setattr(espelho, "load_exclude", lambda: ["celular"])
+    monkeypatch.setattr(espelho, "load_priority", lambda: ["samsung"])
+    cenario["titulos"] = titulos = {}
+
+    def produto(url):
+        n = int(url.rsplit("/", 1)[1])
+        return Pista(
+            external_id=f"MLB{n}",
+            titulo=titulos.get(n, f"Produto numero {n} sem tema"),
+            origem="",
+            url=f"https://www.mercadolivre.com.br/p/MLB{n}",
+        )
+
+    monkeypatch.setattr(espelho, "produto_do_link", produto)
+    return cenario
+
+
+def oferta(numero, preco="50,00", id_msg=None):
+    return mensagem(
+        texto=f"Oferta {numero}\nPor R$ {preco}\nhttps://meli.la/{numero}",
+        id_msg=id_msg or f"M{numero}",
+        foto=False,
+    )
+
+
+def do_grupo(estado, jid):
+    return [p for p in posts(estado) if p["grupo_jid"] == jid]
+
+
+def destinos(estado):
+    return [p["grupo_jid"] for p in posts(estado)]
+
+
+def meta_da_mensagem(estado, id_msg):
+    linha = (
+        estado["conn"]
+        .execute(
+            "SELECT value FROM meta WHERE key = ?",
+            (f"espelho:{POR_TEMA['jid']}:{id_msg}",),
+        )
+        .fetchone()
+    )
+    return linha[0] if linha else None
+
+
+def ja_enviado(estado, numero, titulo, grupo_jid, horas, preco=50, pendente=False):
+    """Um post do bot, de prioridade 0, que saiu ha `horas` (ou espera na fila)."""
+    conn, produto = estado["conn"], f"mercadolivre:MLB{numero}"
+    conn.execute(
+        "INSERT OR IGNORE INTO products (id, source, external_id, title, url,"
+        " first_seen_at, last_seen_at) VALUES (?, 'mercadolivre', ?, ?, 'u', 'x', 'x')",
+        (produto, f"MLB{numero}", titulo),
+    )
+    post = create_post(conn, produto, preco, preco, 0, "do bot", grupo_jid=grupo_jid)
+    if not pendente:
+        quando = (now() - timedelta(hours=horas)).isoformat()
+        conn.execute(
+            "UPDATE posts SET status = 'sent', sent_at = ?, created_at = ? "
+            "WHERE id = ?",
+            (quando, quando, post),
+        )
+    return post
+
+
+def test_por_tema_vai_ao_grupo_do_tema_e_ao_geral(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    (casa,) = do_grupo(por_tema, CASA)
+    (geral,) = do_geral(por_tema)
+    assert len(posts(por_tema)) == 2
+    assert casa["copy"] == geral["copy"] == f"Oferta 1\nPor R$ 50,00\n{NOSSO}"
+    assert (casa["prioridade"], casa["origem"]) == (PRIORIDADE_ESPELHO, "tema")
+    assert (geral["prioridade"], geral["origem"]) == (1, "")
+    assert meta_da_mensagem(por_tema, "M1") == "enfileirada"
+
+
+def test_mensagem_que_dois_temas_aceitam_vai_aos_dois(por_tema):
+    por_tema["titulos"][1] = "Kit Body Splash e Panela Antiaderente"
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    assert destinos(por_tema) == [CASA, MULHERES, ""]
+
+
+def test_exclusao_do_grupo_tematico_continua_valendo(por_tema):
+    por_tema["titulos"][1] = "Body Splash e Cueca Boxer Kit"
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    assert destinos(por_tema) == [""]
+
+
+def test_sem_tema_vai_so_ao_geral_ate_a_cota(por_tema):
+    por_tema["mensagens"] = [oferta(n) for n in (1, 2, 3)]
+
+    assert espelho.espelhar() == 2
+
+    assert destinos(por_tema) == ["", ""]
+    assert numeros_no_geral(por_tema) == ["1", "2"]
+    assert meta_da_mensagem(por_tema, "M3") == "sem destino"
+
+
+def test_sem_tema_e_sem_preco_fica_sem_destino_e_nao_volta(por_tema, caplog):
+    caplog.set_level(logging.INFO)
+    por_tema["mensagens"] = [
+        mensagem(texto="Oferta 1\nhttps://meli.la/1", id_msg="M1", foto=False)
+    ]
+
+    assert espelho.espelhar() == 0
+    assert espelho.espelhar() == 0
+
+    assert posts(por_tema) == []
+    assert meta_da_mensagem(por_tema, "M1") == "sem destino"
+    assert caplog.text.count("sem destino") == 1
+    assert "sem preco claro para o Geral" in caplog.text
+
+
+def test_lista_exclude_barra_no_modo_por_tema(por_tema, caplog):
+    caplog.set_level(logging.INFO)
+    por_tema["titulos"][1] = "Celular Motorola Moto G84 256GB"
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 0
+
+    assert posts(por_tema) == []
+    assert "lista exclude" in caplog.text
+    assert meta_da_mensagem(por_tema, "M1") == "sem destino"
+
+
+def test_tema_do_priority_salva_da_lista_exclude(por_tema):
+    por_tema["titulos"][1] = "Celular Samsung Galaxy A15 128GB"
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    assert destinos(por_tema) == [""]
+
+
+def test_destino_fixo_nao_usa_a_lista_exclude(cenario, monkeypatch):
+    monkeypatch.setattr(espelho, "load_exclude", lambda: ["shorts"])
+
+    assert espelho.espelhar() == 1
+
+    assert destinos(cenario) == [DESTINO]
+
+
+def test_grupo_que_repete_o_produto_sai_uma_vez_em_2_horas(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    por_tema["mensagens"] = [oferta(1, id_msg="A"), oferta(1, id_msg="B")]
+
+    assert espelho.espelhar() == 1
+
+    assert destinos(por_tema) == [CASA, ""]
+    assert meta_da_mensagem(por_tema, "B") == "sem destino"
+
+
+def test_produto_que_o_grupo_recebeu_ha_menos_de_2_horas_nao_repete(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    ja_enviado(por_tema, 1, AIR_FRYER, CASA, horas=0.5)
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    assert [p["copy"] for p in do_grupo(por_tema, CASA)] == ["do bot"]
+    assert len(do_geral(por_tema)) == 1
+
+
+def test_depois_de_2_horas_o_produto_volta(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    ja_enviado(por_tema, 1, AIR_FRYER, CASA, horas=3)
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    assert [p["status"] for p in do_grupo(por_tema, CASA)] == ["sent", "pending"]
+
+
+def test_post_do_bot_na_fila_e_trocado_pelo_repasse(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    do_bot = ja_enviado(por_tema, 1, AIR_FRYER, CASA, horas=0, pendente=True)
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    antigo, repasse = do_grupo(por_tema, CASA)
+    assert (antigo["id"], antigo["status"]) == (do_bot, "expired")
+    assert antigo["error"] == "substituido pelo espelho"
+    assert (repasse["status"], repasse["origem"]) == ("pending", "tema")
+
+
+def test_copia_mais_barata_no_geral_em_menos_de_2_horas_nao_sai(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    ja_enviado(por_tema, 1, AIR_FRYER, "", horas=1, preco=50)
+    por_tema["mensagens"] = [oferta(1, preco="40,00")]
+
+    assert espelho.espelhar() == 1
+
+    assert [p["copy"] for p in do_geral(por_tema)] == ["do bot"]
+    assert len(do_grupo(por_tema, CASA)) == 1

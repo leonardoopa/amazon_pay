@@ -17,6 +17,17 @@ guarda o endereco da loja e a foto da previa, e o convite deles
 (`convite_deles`), que vira o nosso. Foi o que o "Beleza da Luh" pediu em
 29/11/2026. `convite` poe o nosso no fim do texto de quem nao tem convite, e
 `geral_por_hora` manda uma copia da publicacao tambem ao Geral, com cota.
+
+`"destino": "tema"` no lugar do grupo fixo faz a publicacao ir a todo grupo nosso
+cujos temas casam com o TITULO do produto (as mesmas regras de
+`GrupoDestino.aceita`), mais a copia no Geral dentro da cota. Quem nenhum tema
+aceita vai so ao Geral. Neste modo vale a lista `exclude` do watchlist, com a
+mesma saida de sempre (`e_barrada`); no destino fixo ela nao vale.
+
+Em todo post que o espelho cria vale a regra das 2 horas (pedido do dono em
+22/12/2026): o mesmo produto nao entra na fila de um grupo que o recebeu, ou o
+espera, nas ultimas 2 horas. O preco nao conta. Publicacao que fica sem nenhum
+destino e anotada como "sem destino" e nao volta.
 """
 
 from __future__ import annotations
@@ -27,6 +38,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
@@ -45,6 +57,7 @@ from .config import (
 )
 from .copywriter import com_convite
 from .db import (
+    ORIGEM_TEMA,
     PRIORIDADE_ESPELHO,
     affiliate_blocked,
     connect,
@@ -52,10 +65,18 @@ from .db import (
     get_meta,
     precos_de_hoje,
     repetido_hoje,
+    repetido_nas_ultimas_horas,
     set_meta,
 )
 from .models import Offer
-from .pipeline import em_horario_silencioso
+from .pipeline import (
+    GrupoDestino,
+    e_barrada,
+    em_horario_silencioso,
+    load_exclude,
+    load_grupos,
+    load_priority,
+)
 from .sources.affiliate import resolve_affiliate_link
 from .sources.amazon_grupo import (
     DINHEIRO,
@@ -128,6 +149,8 @@ PRODUTO_DO_ML = re.compile(
 # A copia no Geral entra como um repasse comum: passa pelo teto, pelo intervalo e
 # pela regra de repeticao do Geral, ao contrario do post do espelho.
 PRIORIDADE_NO_GERAL = 1
+# O que `destino` diz no lugar do JID quando o grupo nosso e escolhido pelo tema.
+DESTINO_POR_TEMA = "tema"
 # Comeco do ID das paginas da Amazon que nao sao um produto (cupons, selecoes).
 PREFIXO_DE_PAGINA = "pagina-"
 
@@ -457,7 +480,44 @@ def _preco_do_post(texto: str, offer: Offer) -> tuple[float, float, float]:
     return preco, antes or preco, desconto
 
 
-def _enfileirar(conn, offer: Offer, texto: str, foto: str, destino: str) -> None:
+@dataclass(frozen=True)
+class _Regras:
+    """O que o watchlist diz sobre os nossos grupos, lido uma vez por leitura."""
+
+    grupos: tuple[GrupoDestino, ...]
+    barrados: tuple[str, ...]
+    prioridade: tuple[str, ...]
+
+
+def _carregar_regras() -> _Regras:
+    return _Regras(tuple(load_grupos()), tuple(load_exclude()), tuple(load_priority()))
+
+
+def _destinos_por_tema(offer: Offer, regras: _Regras) -> list[GrupoDestino]:
+    """Os grupos tematicos nossos que aceitam o produto. O Geral fica de fora."""
+    return [
+        grupo
+        for grupo in regras.grupos
+        if not grupo.e_geral and grupo.jid and grupo.aceita(offer)
+    ]
+
+
+def _enfileirar(
+    conn, offer: Offer, texto: str, foto: str, destino: str, origem: str = ""
+) -> tuple[int | None, str]:
+    """(id do post, "") ou (None, motivo) quando o grupo ja tem o produto.
+
+    So a fila do espelho conta aqui: o que o bot ia mandar do mesmo produto e
+    trocado por este post, e nao o contrario.
+    """
+    if repetido_nas_ultimas_horas(
+        conn,
+        destino,
+        offer.product_id,
+        offer.title,
+        fila_a_partir_de=PRIORIDADE_ESPELHO,
+    ):
+        return None, "repetido nas ultimas 2 horas"
     preco, antes, desconto = _preco_do_post(texto, offer)
     # O que o bot ia mandar deste produto para o mesmo grupo sairia repetido.
     conn.execute(
@@ -466,7 +526,7 @@ def _enfileirar(conn, offer: Offer, texto: str, foto: str, destino: str) -> None
         "AND prioridade < ?",
         (offer.product_id, destino, PRIORIDADE_ESPELHO),
     )
-    create_post(
+    post_id = create_post(
         conn,
         offer.product_id,
         preco,
@@ -477,7 +537,9 @@ def _enfileirar(conn, offer: Offer, texto: str, foto: str, destino: str) -> None
         verified=False,
         grupo_jid=destino,
         prioridade=PRIORIDADE_ESPELHO,
+        origem=origem,
     )
+    return post_id, ""
 
 
 def _copias_na_hora(conn, ids: list[int]) -> list[int]:
@@ -499,34 +561,80 @@ def _copias_na_hora(conn, ids: list[int]) -> list[int]:
 
 def _copiar_para_o_geral(
     conn, grupo: dict, offer: Offer, texto: str, foto: str
-) -> None:
-    """A mesma publicacao tambem no Geral, ate `geral_por_hora` por hora."""
+) -> tuple[int | None, str]:
+    """A mesma publicacao tambem no Geral, ate `geral_por_hora` por hora.
+
+    Devolve (id do post, "") ou (None, motivo).
+    """
     cota = int(grupo.get("geral_por_hora") or 0)
+    if cota <= 0:
+        return None, "sem cota no Geral"
     preco, antes, desconto = _preco_do_post(texto, offer)
     # Aviso de cupom nao e produto, e sem preco nao ha como saber se repete.
-    if cota <= 0 or preco <= 0 or offer.external_id.startswith(PREFIXO_DE_PAGINA):
-        return
+    if preco <= 0 or offer.external_id.startswith(PREFIXO_DE_PAGINA):
+        return None, "sem preco claro para o Geral"
+    # Aqui a fila inteira conta: o que o bot tem pendente no Geral tambem repete.
+    if repetido_nas_ultimas_horas(conn, "", offer.product_id, offer.title):
+        return None, "repetido no Geral nas ultimas 2 horas"
     if repetido_hoje(precos_de_hoje(conn, ""), offer.product_id, offer.title, preco):
-        return
+        return None, "repetido no Geral hoje"
     chave = f"espelho_geral:{grupo['jid']}"
     copias = _copias_na_hora(conn, json.loads(get_meta(conn, chave) or "[]"))
     if len(copias) >= cota:
-        return
-    copias.append(
-        create_post(
-            conn,
-            offer.product_id,
-            preco,
-            antes,
-            desconto,
-            texto,
-            foto or None,
-            verified=False,
-            grupo_jid="",
-            prioridade=PRIORIDADE_NO_GERAL,
-        )
+        return None, "cota do Geral cheia"
+    post_id = create_post(
+        conn,
+        offer.product_id,
+        preco,
+        antes,
+        desconto,
+        texto,
+        foto or None,
+        verified=False,
+        grupo_jid="",
+        prioridade=PRIORIDADE_NO_GERAL,
     )
+    copias.append(post_id)
     set_meta(conn, chave, json.dumps(copias))
+    return post_id, ""
+
+
+def _publicar(
+    conn, grupo: dict, offer: Offer, texto: str, foto: str, regras: _Regras
+) -> tuple[list[str], list[str]]:
+    """Enfileira a publicacao nos grupos nossos. Devolve (quem recebeu, motivos).
+
+    Os motivos so servem ao log de quando ninguem recebeu.
+    """
+    recebeu: list[str] = []
+    motivos: list[str] = []
+
+    def no_grupo(nome: str, jid: str, origem: str = "") -> None:
+        post_id, motivo = _enfileirar(conn, offer, texto, foto, jid, origem)
+        if post_id is None:
+            motivos.append(f"{nome}: {motivo}")
+        else:
+            recebeu.append(nome)
+
+    if grupo["destino"] == DESTINO_POR_TEMA:
+        if e_barrada(offer, list(regras.barrados), list(regras.prioridade)):
+            return [], ["lista exclude"]
+        tematicos = _destinos_por_tema(offer, regras)
+        if not tematicos:
+            motivos.append("nenhum grupo tematico aceita")
+        for tematico in tematicos:
+            no_grupo(tematico.nome, tematico.jid, ORIGEM_TEMA)
+    else:
+        destino = grupo["destino"]
+        nome = next((g.nome for g in regras.grupos if g.jid == destino), destino)
+        no_grupo(nome, destino)
+
+    post_id, motivo = _copiar_para_o_geral(conn, grupo, offer, texto, foto)
+    if post_id is None:
+        motivos.append(motivo)
+    else:
+        recebeu.append("Geral")
+    return recebeu, motivos
 
 
 # Mensagens cuja falha ja foi para o log: a releitura de cada minuto nao repete.
@@ -547,6 +655,7 @@ def espelhar() -> int:
         return 0
     config = _config_da_evolution()
     builder = _link_builder()
+    regras = _carregar_regras()
     prazo = timedelta(minutes=post_max_age_minutes() or 60)
     corte = (datetime.now(timezone.utc) - prazo).timestamp()
     total = 0
@@ -600,10 +709,14 @@ def espelhar() -> int:
                 continue
 
             with connect() as conn:
-                _enfileirar(conn, offer, novo, foto, grupo["destino"])
-                _copiar_para_o_geral(conn, grupo, offer, novo, foto)
-                set_meta(conn, chave, "enfileirada")
-            total += 1
+                recebeu, motivos = _publicar(conn, grupo, offer, novo, foto, regras)
+                set_meta(conn, chave, "enfileirada" if recebeu else "sem destino")
+            if recebeu:
+                total += 1
+            else:
+                log.info(
+                    "%s: mensagem %s sem destino: %s", nome, id_msg, "; ".join(motivos)
+                )
 
     if total:
         log.info("Espelho: %d publicacao(oes) na fila.", total)
