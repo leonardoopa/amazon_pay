@@ -128,8 +128,27 @@ _relogio = time.monotonic
 # Espera antes de cada pagina /social/ baixada de verdade, e a troca no teste.
 PAUSA_ENTRE_PAGINAS = 0.8
 _dormir = time.sleep
-# Paginas /social/ que nao abrem: depois de algumas seguidas, o espelho para de pedir.
-PAGINAS_SOCIAIS = Disjuntor("pagina /social/ pedida pelo espelho nao abriu")
+
+
+class _DisjuntorPorLink(Disjuntor):
+    """Conta cada link uma vez, ate uma pagina abrir.
+
+    Um link morto e pedido de novo a cada leitura, e os links bons ja guardados
+    nao chamam `aceito`: sozinho ele chegaria ao limite e pararia o espelho.
+    """
+
+    def _liberar(self) -> None:  # chamado por `zerar` e por `aceito`
+        super()._liberar()
+        self._contados: set[str] = set()
+
+    def recusado_em(self, url: str) -> None:
+        if url not in self._contados:
+            self._contados.add(url)
+            self.recusado()
+
+
+# Paginas /social/ que nao abrem: com muitos links seguidos, o espelho para de pedir.
+PAGINAS_SOCIAIS = _DisjuntorPorLink("pagina /social/ pedida pelo espelho nao abriu")
 
 # Marcas invisiveis que alguns grupos poem no meio do texto. Saem so da leitura
 # do preco e do nome; o texto publicado continua como veio.
@@ -412,7 +431,7 @@ def _pagina_do_ml(url: str) -> Pista:
         _dormir(PAUSA_ENTRE_PAGINAS)
         pista = produto_do_link(url)
         if pista is None:
-            PAGINAS_SOCIAIS.recusado()
+            PAGINAS_SOCIAIS.recusado_em(url)
             raise _Depois(f"nao achei o produto de {url}")
         PAGINAS_SOCIAIS.aceito(url)
         return pista

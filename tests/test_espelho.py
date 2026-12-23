@@ -984,6 +984,18 @@ def test_paginas_recusadas_param_de_ser_pedidas(cenario, monkeypatch, caplog):
     )
 
 
+def test_o_mesmo_link_que_falha_nao_derruba_as_paginas(cenario, monkeypatch, caplog):
+    chamadas = _recusando(monkeypatch, cenario, 1)
+
+    for _ in range(6):
+        espelho.espelhar()
+
+    # Continua sendo tentado a cada leitura, mas conta uma vez so.
+    assert chamadas == ["https://meli.la/0"] * 6
+    assert not espelho.PAGINAS_SOCIAIS.aberto
+    assert not [r for r in caplog.records if r.levelno == logging.ERROR]
+
+
 def test_sucesso_depois_da_pausa_volta_a_baixar(cenario, monkeypatch):
     agora = [1000.0]
     monkeypatch.setattr(espelho.PAGINAS_SOCIAIS, "relogio", lambda: agora[0])
