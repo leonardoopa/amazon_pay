@@ -730,7 +730,28 @@ Nas 24 horas seguintes, olhe:
   os tetos de envio; o excesso expira.
 - **Expirados.** `posts_expired` no `/stats` (ou `promo stats`) vai crescer com o
   que não coube na fila. Confira que o repasse de destino fixo (Radar do Bagg,
-  MAENO, Luh) não está entre os que expiram.
+  MAENO, Luh) não está entre os que expiram. Os posts das últimas 2 horas,
+  contados por grupo, origem, prioridade e situação:
+
+  ```bash
+  docker compose exec amazon_pay python -c "
+  import sqlite3
+  conn = sqlite3.connect('file:/app/data/promos.db?mode=ro', uri=True)
+  sql = '''
+      SELECT grupo_jid, origem, prioridade, status, COUNT(*)
+      FROM posts
+      WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-2 hours')
+      GROUP BY 1, 2, 3, 4
+      ORDER BY 1, 2, 3, 4
+  '''
+  for linha in conn.execute(sql):
+      print(linha)
+  "
+  ```
+
+  O destino fixo é `prioridade` 2 com `origem` vazia, e nele não deve aparecer
+  `expired` em quantidade. `origem` `tema` é o repasse por tema; `grupo_jid`
+  vazio é o Geral.
 - **Recusas de página do Mercado Livre.** O caminho `/social/` é o único que ainda
   responde, e cada link resolvido fica guardado por 24 horas só para não martelá-lo.
   Se as recusas (403 ou pedido de verificação) aparecerem no log, pare e avise,
@@ -739,5 +760,9 @@ Nas 24 horas seguintes, olhe:
   mensagem não sair; um aumento de erros aqui pode ser o
   `ML_AFFILIATE_COOKIE` expirado (ver "O cookie do Mercado Livre expira").
 
-Para desfazer, volte os quatro grupos para `grupos_fonte` no `watchlist.json`
-e faça o deploy de novo.
+Para desfazer, tire os quatro grupos de `grupos_espelho` no `watchlist.json`,
+volte-os para `grupos_fonte` e faça o deploy de novo. Os valores de antes:
+
+- Economizei: `"limite": 25`, sem `horas`.
+- Promos Clube do Homem, Economi-Z e @oreidapromobr: `"limite": 10` e
+  `"horas": 3`.

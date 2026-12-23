@@ -507,8 +507,12 @@ docker compose exec amazon_pay python -m promo espelho-ensaio --horas 6
 Ele lê as mensagens recentes dos grupos e diz, para cada uma, para onde iria ou
 por que não sairia. Não grava no banco, não pede link novo ao painel e não baixa
 foto. `--horas` define a janela de leitura e `--grupo` limita o ensaio a um
-grupo. Para desfazer o repasse de um grupo, volte a entrada dele para
-`grupos_fonte`.
+grupo.
+
+Para desfazer o repasse de um grupo, tire a entrada dele de `grupos_espelho` e
+volte-a para `grupos_fonte`, com os valores de antes: Economizei `"limite": 25`,
+sem `horas`; Promos Clube do Homem, Economi-Z e @oreidapromobr `"limite": 10` e
+`"horas": 3`.
 
 ## Fotos dos produtos
 

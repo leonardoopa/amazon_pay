@@ -1,71 +1,58 @@
-"""Os quatro grupos que passaram de fonte para repasse por tema (22/12/2026).
+"""Regras do `watchlist.json` de verdade para os grupos-fonte e os espelhos.
 
-Le o `watchlist.json` de verdade: o que se confere aqui e o que vai para a
-producao, nao um exemplo montado no teste.
+Sao regras, e nao a lista do que esta em producao: desfazer o repasse de um grupo
+(voltar a entrada dele para `grupos_fonte`) tem de passar aqui, porque o deploy
+depende dos testes.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[1]
 
-# jid -> (nome, geral_por_hora)
-QUATRO = {
-    "120363046034439841@g.us": ("Economizei | 26", 3),
-    "120363432224575160@g.us": ("Promos Clube do Homem", 3),
-    "120363406661631632@g.us": ("Economi-Z #46", 2),
-    "120363408915933983@g.us": ("@oreidapromobr [422]", 2),
-}
-
-ECONOMI_Z = "120363406661631632@g.us"
-REI_DA_PROMO = "120363408915933983@g.us"
+DOMINIO = re.compile(r"(?:[a-z0-9-]+\.)+[a-z]{2,}")
 
 
 def configuracao() -> dict:
     return json.loads((RAIZ / "watchlist.json").read_text(encoding="utf-8"))
 
 
-def espelhos() -> dict:
-    return {g["jid"]: g for g in configuracao()["grupos_espelho"]}
+def por_tema() -> list[dict]:
+    return [g for g in configuracao()["grupos_espelho"] if g.get("destino") == "tema"]
 
 
-def test_os_quatro_grupos_repassam_por_tema_com_cota():
-    grupos = espelhos()
+def test_nenhum_grupo_e_fonte_e_espelho_ao_mesmo_tempo():
+    dados = configuracao()
+    fontes = {f["jid"] for f in dados["grupos_fonte"]}
 
-    for jid, (nome, cota) in QUATRO.items():
-        assert jid in grupos, nome
-        assert grupos[jid]["nome"] == nome
-        assert grupos[jid]["destino"] == "tema", nome
-        assert grupos[jid]["geral_por_hora"] == cota, nome
-        # So o MAENO e a Luh saem sem esperar o intervalo do grupo.
-        assert not grupos[jid].get("sem_intervalo"), nome
-
-
-def test_economi_z_e_o_rei_acham_o_titulo_na_segunda_linha():
-    grupos = espelhos()
-
-    assert grupos[ECONOMI_Z]["titulo_na_linha"] == 2
-    assert grupos[REI_DA_PROMO]["titulo_na_linha"] == 2
-    # Economizei e Clube do Homem: o padrao (primeira linha).
-    for jid in set(QUATRO) - {ECONOMI_Z, REI_DA_PROMO}:
-        assert "titulo_na_linha" not in grupos[jid]
-
-
-def test_economi_z_abre_o_divulgador_da_amazon():
-    grupos = espelhos()
-
-    assert grupos[ECONOMI_Z]["encurtadores"] == ["amzn.divulgador.link"]
-
-
-def test_os_quatro_sairam_dos_grupos_fonte():
-    fontes = {f["jid"] for f in configuracao()["grupos_fonte"]}
-
-    assert not fontes & set(QUATRO)
+    assert not fontes & {g["jid"] for g in dados["grupos_espelho"]}
 
 
 def test_nenhum_espelho_aparece_duas_vezes():
     jids = [g["jid"] for g in configuracao()["grupos_espelho"]]
 
     assert len(jids) == len(set(jids))
+
+
+def test_repasse_por_tema_tem_cota_no_geral_e_espera_o_intervalo():
+    for grupo in por_tema():
+        cota = grupo.get("geral_por_hora")
+        assert type(cota) is int and cota > 0, grupo["nome"]
+        # So o repasse de destino fixo pode sair sem esperar o intervalo do grupo.
+        assert "sem_intervalo" not in grupo, grupo["nome"]
+
+
+def test_opcoes_do_repasse_por_tema_sao_validas():
+    for grupo in por_tema():
+        if "titulo_na_linha" in grupo:
+            linha = grupo["titulo_na_linha"]
+            assert type(linha) is int and linha >= 1, grupo["nome"]
+        if "encurtadores" in grupo:
+            dominios = grupo["encurtadores"]
+            assert isinstance(dominios, list), grupo["nome"]
+            for dominio in dominios:
+                assert isinstance(dominio, str), grupo["nome"]
+                assert DOMINIO.fullmatch(dominio), grupo["nome"]
