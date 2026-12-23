@@ -9,11 +9,16 @@ cookie de afiliado, porque a sessao recusada so ficava anotada na instancia, e
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 import pytest
 
+from promo.config import MercadoLivreConfig
+from promo.models import Offer
 from promo.sources import ml_linkbuilder
 from promo.sources.ml_linkbuilder import PAINEL, LinkBuilder, SessionExpired
+from promo.sources.mercadolivre import MercadoLivre
 
 PAGINA = (
     '<html><head><meta name="csrf-token" content="NXj1Fbgu-OKLXUalWJhLM2O4TVmLHXO0FCIY"/>'
@@ -144,3 +149,66 @@ def test_painel_com_erro_de_servidor_nao_deixa_o_cookie_em_pausa(relogio):
 
     painel = Painel(createlink=200)
     assert construir(painel).create([PRODUTO]).links == {PRODUTO: CURTO}
+
+
+# ---------- o que a oferta e o log veem ----------
+
+
+def oferta() -> Offer:
+    return Offer(
+        source="mercadolivre",
+        external_id="MLB19592785",
+        title="Whey",
+        price=100.0,
+        url=PRODUTO,
+    )
+
+
+def fonte_com(painel: Painel, tmp_path, monkeypatch) -> MercadoLivre:
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "t.db"))
+    from promo.db import init_db
+
+    init_db()
+    config = MercadoLivreConfig(
+        client_id="1",
+        client_secret="2",
+        redirect_uri="https://example.com/callback",
+        site_id="MLB",
+        affiliate_cookie=COOKIE,
+        affiliate_tag="tagdele",
+    )
+    fonte = MercadoLivre(config)
+    fonte._builder = construir(painel)
+    return fonte
+
+
+def test_oferta_segue_sem_link_e_sem_aviso_por_oferta(
+    relogio, tmp_path, monkeypatch, caplog
+):
+    painel = Painel(createlink=401)
+    fonte = fonte_com(painel, tmp_path, monkeypatch)
+    assert fonte.affiliate_url(oferta()) is None  # a que descobriu a recusa
+    gastas = painel.requisicoes
+
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="promo"):
+        for _ in range(5):
+            assert fonte.affiliate_url(oferta()) is None
+
+    assert painel.requisicoes == gastas
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_recusa_avisa_uma_vez_como_erro_e_diz_o_que_fazer(
+    relogio, tmp_path, monkeypatch, caplog
+):
+    fonte = fonte_com(Painel(createlink=401), tmp_path, monkeypatch)
+
+    with caplog.at_level(logging.ERROR, logger="promo"):
+        fonte.affiliate_url(oferta())
+        fonte.affiliate_url(oferta())
+
+    erros = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(erros) == 1
+    assert "ML_AFFILIATE_COOKIE" in erros[0]
+    assert "COOKIE" in erros[0] and "ssid=" not in erros[0]
