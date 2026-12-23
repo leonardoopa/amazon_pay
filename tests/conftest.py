@@ -78,6 +78,14 @@ def ml_sem_bloqueio():
 
 
 @pytest.fixture(autouse=True)
+def espelho_sem_links_guardados():
+    """Os links resolvidos do espelho sao do processo: um teste nao herda os do outro."""
+    from promo import espelho
+
+    espelho.esquecer_links()
+
+
+@pytest.fixture(autouse=True)
 def amazon_sempre_tem_foto(monkeypatch):
     """A suite nao consulta a Amazon pela rede para saber se a foto existe.
 

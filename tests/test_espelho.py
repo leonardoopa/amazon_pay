@@ -821,3 +821,144 @@ def test_foto_fora_do_encurtador_ou_sem_https_fica_de_fora(monkeypatch, foto):
     _paginas(monkeypatch, {"/p/a/": grupo_wa.httpx.Response(200, text=html)})
 
     assert _abrir() == ("https://meli.la/x", "", "")
+
+
+# ---------- link resolvido guardado e titulo pela linha ----------
+
+
+def _contando_produto_do_link(monkeypatch, respostas=None):
+    """`produto_do_link` anotando cada endereco aberto. `respostas` troca o que ele devolve."""
+    chamadas = []
+    original = espelho.produto_do_link
+    sobra = iter(respostas) if respostas is not None else None
+
+    def contado(url):
+        chamadas.append(url)
+        return next(sobra) if sobra is not None else original(url)
+
+    monkeypatch.setattr(espelho, "produto_do_link", contado)
+    return chamadas
+
+
+def test_o_mesmo_link_em_outra_mensagem_nao_abre_a_pagina_de_novo(cenario, monkeypatch):
+    chamadas = _contando_produto_do_link(monkeypatch)
+
+    assert espelho.espelhar() == 1
+    cenario["mensagens"] = [mensagem(id_msg="BBB")]
+    assert espelho.espelhar() == 1
+
+    assert chamadas == ["https://meli.la/2ihU8vq"]
+    assert len(posts(cenario)) == 2
+
+
+def test_o_mesmo_link_do_encurtador_abre_a_pagina_dele_uma_vez(luh, monkeypatch):
+    abertas = []
+    pagina = espelho._abrir_encurtador
+
+    def contada(url, proprios):
+        abertas.append(url)
+        return pagina(url, proprios)
+
+    monkeypatch.setattr(espelho, "_abrir_encurtador", contada)
+
+    assert espelho.espelhar() == 1
+    luh["mensagens"] = [mensagem(texto=TEXTO_LUH, id_msg="BBB", foto=False)]
+    assert espelho.espelhar() == 1
+
+    assert abertas == [LINK_DELA]
+
+
+def test_link_que_falhou_nao_fica_guardado(cenario, monkeypatch):
+    pista = Pista(
+        external_id="MLB1234567",
+        titulo="Kit 4 Shorts",
+        origem="",
+        url="https://www.mercadolivre.com.br/kit/p/MLB1234567",
+    )
+    chamadas = _contando_produto_do_link(monkeypatch, [None, pista])
+
+    assert espelho.espelhar() == 0
+    assert espelho.espelhar() == 1
+    assert len(chamadas) == 2
+
+
+def test_link_guardado_vence_em_24_horas(cenario, monkeypatch):
+    agora = [1000.0]
+    monkeypatch.setattr(espelho, "_relogio", lambda: agora[0])
+    chamadas = _contando_produto_do_link(monkeypatch)
+    prazo = espelho.CACHE_HORAS * 3600
+
+    espelho.espelhar()
+    agora[0] += prazo - 1
+    cenario["mensagens"] = [mensagem(id_msg="BBB")]
+    espelho.espelhar()
+    assert len(chamadas) == 1
+
+    agora[0] += 2
+    cenario["mensagens"] = [mensagem(id_msg="CCC")]
+    espelho.espelhar()
+    assert len(chamadas) == 2
+
+
+@pytest.mark.parametrize(
+    "texto, linha, esperado",
+    [
+        (
+            "É MUITO ADULTO\n\n✅ *Jogo De Mantimentos Mickey C/5 Peças*\n"
+            "Por R$ 39,90\nhttps://amzn.divulgador.link/x",
+            2,
+            "Jogo De Mantimentos Mickey C/5 Peças",
+        ),
+        (
+            "*PRA EXIBIR ESSES BÍCEPS*\nRegata Masculina Nike Sportswear",
+            1,
+            "PRA EXIBIR ESSES BÍCEPS",
+        ),
+        # Faltam linhas: vale a primeira, e o link sai do nome.
+        ("Kit Panelas Tramontina https://meli.la/x", 2, "Kit Panelas Tramontina"),
+        ("", 1, ""),
+    ],
+)
+def test_titulo_da_mensagem(texto, linha, esperado):
+    assert espelho.titulo_da_mensagem(texto, linha) == esperado
+
+
+def test_amazon_pelo_divulgador_leva_a_nossa_tag_e_o_titulo_da_linha_2(
+    cenario, monkeypatch
+):
+    _com_opcoes(
+        monkeypatch,
+        {
+            "destino": DESTINO,
+            "jid": "3@g.us",
+            "titulo_na_linha": 2,
+            "encurtadores": ["amzn.divulgador.link"],
+        },
+    )
+    monkeypatch.setattr(espelho, "amazon_partner_tag", lambda: "nossa-20")
+    # A Amazon nao e pedida: so o salto do encurtador, que a entrega como destino.
+    _paginas(
+        monkeypatch,
+        {
+            "/zU4ny8gc": grupo_wa.httpx.Response(
+                302,
+                headers={"location": "https://www.amazon.com.br/gp/product/B07CVYFVKN"},
+            )
+        },
+    )
+    cenario["mensagens"] = [
+        mensagem(
+            texto="AGORA TU PEGA TUA 50TONA\n"
+            "📺 *Smart TV Samsung 50 Crystal UHD 4K*\n"
+            "Por R$ 2.199,00\nhttps://amzn.divulgador.link/zU4ny8gc",
+            foto=False,
+        )
+    ]
+
+    assert espelho.espelhar() == 1
+
+    (post,) = posts(cenario)
+    assert "https://www.amazon.com.br/dp/B07CVYFVKN?tag=nossa-20" in post["copy"]
+    assert "divulgador" not in post["copy"]
+    gravado = cenario["conn"].execute("SELECT title FROM products").fetchone()[0]
+    assert gravado == "Smart TV Samsung 50 Crystal UHD 4K"

@@ -26,8 +26,10 @@ import html
 import json
 import logging
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any, Callable, TypeVar
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
@@ -73,6 +75,8 @@ from .sources.ml_linkbuilder import LinkBuilder
 
 log = logging.getLogger("promo")
 
+T = TypeVar("T")
+
 # Todo endereco do texto, com ou sem `https://`: o que escapasse daqui sairia no
 # nosso grupo com o codigo de afiliado deles.
 LINK = re.compile(
@@ -82,6 +86,12 @@ LINK = re.compile(
 )
 # Pontuacao e marcacao do WhatsApp que grudam no fim do link.
 SOBRA = ".,;:!?)]}\"'*_~`"
+
+# Quanto tempo um link ja resolvido vale: o mesmo link chega em muitas mensagens
+# e a pagina do ML /social/ e o unico caminho que ainda responde.
+CACHE_HORAS = 24.0
+# Trocavel no teste, para o prazo nao depender do relogio de verdade.
+_relogio = time.monotonic
 
 # Marcas invisiveis que alguns grupos poem no meio do texto. Saem so da leitura
 # do preco e do nome; o texto publicado continua como veio.
@@ -123,6 +133,29 @@ PREFIXO_DE_PAGINA = "pagina-"
 
 DOMINIOS_ML = ("meli.la", "mercadolivre.com.br", "mercadolivre.com")
 DOMINIOS_AMAZON = ("amazon.com.br", "amzn.to", "a.co", "link.amazon", "amzlinks.in")
+
+
+# chave -> (quando foi guardado, valor). Vive no processo: o deploy zera.
+_LINKS: dict[str, tuple[float, Any]] = {}
+
+
+def esquecer_links() -> None:
+    _LINKS.clear()
+
+
+def _lembrado(chave: str, calcular: Callable[[], T]) -> T:
+    """O valor guardado ha menos de `CACHE_HORAS`; senao `calcular()`.
+
+    So guarda o que voltou sem excecao: falha passageira tenta de novo na
+    proxima leitura, e recusa (`_Nunca`) tambem nao fica guardada.
+    """
+    agora = _relogio()
+    guardado = _LINKS.get(chave)
+    if guardado and agora - guardado[0] < CACHE_HORAS * 3600:
+        return guardado[1]
+    valor = calcular()
+    _LINKS[chave] = (agora, valor)
+    return valor
 
 
 class _Depois(Exception):
@@ -330,6 +363,20 @@ def _nosso_link(
     raise _Nunca(f"loja sem afiliado nosso: {url}")
 
 
+def titulo_da_mensagem(texto: str, linha: int = 1) -> str:
+    """O nome do produto na `linha`-esima linha nao vazia (1 e a primeira).
+
+    Quando faltam linhas vale a primeira. Sai sem link, sem a marcacao do
+    WhatsApp (`*_~`) e sem o enfeite que abre a linha (emoji, travessao).
+    """
+    linhas = [p.strip() for p in INVISIVEIS.sub("", texto).split("\n") if p.strip()]
+    if not linhas:
+        return ""
+    escolhida = linhas[linha - 1] if 0 < linha <= len(linhas) else linhas[0]
+    nome = re.sub(r"[*_~]", "", LINK.sub("", escolhida))
+    return re.sub(r"^[\W_]+", "", nome).strip()
+
+
 def _trocar_links(
     texto: str, builder, grupo: dict | None = None
 ) -> tuple[str, Offer, str]:
@@ -342,8 +389,17 @@ def _trocar_links(
     # no meio do texto costuma ser selecao de apoio ("junte mais itens").
     anunciados: list[Offer] = []
     fotos: list[str] = []
-    # A primeira linha e o nome do produto nos posts deles.
-    titulo = INVISIVEIS.sub("", texto.strip().split("\n")[0]).strip("*_~ ")
+    # Em geral a primeira linha e o nome do produto nos posts deles; alguns
+    # grupos abrem com uma chamada e poem o produto na segunda.
+    titulo = titulo_da_mensagem(texto, int(grupo.get("titulo_na_linha") or 1))
+
+    def nosso_link(
+        url: str, nome: str, do_encurtador: bool = False
+    ) -> tuple[Offer, str]:
+        return _lembrado(
+            f"link:{int(do_encurtador)}:{url}",
+            lambda: _nosso_link(url, builder, nome, do_encurtador),
+        )
 
     def troca(achado: re.Match) -> str:
         url = achado.group(0).rstrip(SOBRA)
@@ -354,17 +410,17 @@ def _trocar_links(
                 raise _Nunca("sem convite nosso para o lugar do deles")
             return convite + sobra
         if proprios and _e_de(_host(url), proprios):
-            destino, foto, nome = _abrir_encurtador(url, list(proprios))
+            destino, foto, nome = _lembrado(
+                f"encurtador:{url}", lambda: _abrir_encurtador(url, list(proprios))
+            )
             # O nome da pagina e o do produto; a primeira linha da mensagem
             # costuma ser a mesma chamada em produtos diferentes.
-            offer, nosso = _nosso_link(
-                destino, builder, nome or titulo, do_encurtador=True
-            )
+            offer, nosso = nosso_link(destino, nome or titulo, do_encurtador=True)
             anunciados.append(offer)
             if foto:
                 fotos.append(foto)
         else:
-            offer, nosso = _nosso_link(url, builder, titulo)
+            offer, nosso = nosso_link(url, titulo)
         produtos.append(offer)
         return nosso + sobra
 
