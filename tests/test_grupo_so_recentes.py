@@ -92,11 +92,10 @@ def test_a_amazon_do_grupo_respeita_a_mesma_janela(monkeypatch):
     assert vistos == [["novo1"], ["novo1", "velho1", "velho2"]]
 
 
+# Clube do Homem, Economi-Z e O Rei da Promo viraram espelho por tema em
+# 22/12/2026 (ver test_repasse_config.py); sobrou este como fonte com janela.
 NOVOS = {
-    "120363432224575160@g.us",  # Promos Clube do Homem
     "120363433298687964@g.us",  # Promos Radar do Homem
-    "120363406661631632@g.us",  # Economi-Z
-    "120363408915933983@g.us",  # O Rei da Promo
 }
 
 

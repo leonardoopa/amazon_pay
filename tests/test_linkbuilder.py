@@ -23,6 +23,7 @@ from promo.sources.ml_linkbuilder import (  # noqa: E402
     LinkBuilder,
     PAINEL,
     SessionExpired,
+    esquecer_recusas,
 )
 from promo.sources.mercadolivre import MercadoLivre  # noqa: E402
 from promo.models import Offer  # noqa: E402
@@ -467,6 +468,7 @@ def test_sessao_volta_a_valer_depois_de_sucesso():
 
     estado["logado"] = True
     builder._sessao_morta = None  # o processo reinicia com cookie novo
+    esquecer_recusas()  # a pausa do cookie recusado tambem e do processo
     assert builder.create([PRODUTO]).links == {PRODUTO: CURTO}
 
 

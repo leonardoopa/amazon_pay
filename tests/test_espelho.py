@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import timedelta
 
@@ -10,6 +11,7 @@ from conftest import ContextoDeConexao
 
 from promo import espelho
 from promo.db import PRIORIDADE_ESPELHO, create_post, now, pending_posts
+from promo.pipeline import GrupoDestino
 from promo.sources import grupo_wa
 from promo.sources.grupo_wa import Pista
 
@@ -122,9 +124,17 @@ def test_a_mesma_mensagem_sai_uma_vez_so(cenario):
     assert len(posts(cenario)) == 1
 
 
-def test_o_mesmo_produto_em_mensagem_nova_sai_de_novo(cenario):
+def test_o_mesmo_produto_em_mensagem_nova_espera_2_horas(cenario):
     espelho.espelhar()
     cenario["mensagens"] = [mensagem(id_msg="BBB")]
+    assert espelho.espelhar() == 0
+
+    enviado = (now() - timedelta(hours=3)).isoformat()
+    cenario["conn"].execute(
+        "UPDATE posts SET status = 'sent', sent_at = ?, created_at = ?",
+        (enviado, enviado),
+    )
+    cenario["mensagens"] = [mensagem(id_msg="CCC")]
     assert espelho.espelhar() == 1
 
 
@@ -679,7 +689,7 @@ def test_vaga_volta_quando_a_copia_expira_ou_envelhece(varias):
     assert numeros_no_geral(varias) == ["1", "2", "3", "4", "5"]
 
 
-def test_repetida_no_dia_nao_ocupa_vaga(varias):
+def test_repetida_em_2_horas_nao_ocupa_vaga(varias):
     varias["mensagens"] = [
         oferta_dela(1, id_msg="A"),
         oferta_dela(1, id_msg="B"),
@@ -692,8 +702,8 @@ def test_repetida_no_dia_nao_ocupa_vaga(varias):
 
     assert [(p["product_id"][-1], p["price"]) for p in do_geral(varias)] == [
         ("1", 50),
-        ("1", 40),
         ("2", 50),
+        ("3", 50),
     ]
 
 
@@ -821,3 +831,587 @@ def test_foto_fora_do_encurtador_ou_sem_https_fica_de_fora(monkeypatch, foto):
     _paginas(monkeypatch, {"/p/a/": grupo_wa.httpx.Response(200, text=html)})
 
     assert _abrir() == ("https://meli.la/x", "", "")
+
+
+# ---------- link resolvido guardado e titulo pela linha ----------
+
+
+def _contando_produto_do_link(monkeypatch, respostas=None):
+    """`produto_do_link` anotando cada endereco aberto. `respostas` troca o que ele devolve."""
+    chamadas = []
+    original = espelho.produto_do_link
+    sobra = iter(respostas) if respostas is not None else None
+
+    def contado(url):
+        chamadas.append(url)
+        return next(sobra) if sobra is not None else original(url)
+
+    monkeypatch.setattr(espelho, "produto_do_link", contado)
+    return chamadas
+
+
+def test_o_mesmo_link_em_outra_mensagem_nao_abre_a_pagina_de_novo(cenario, monkeypatch):
+    chamadas = _contando_produto_do_link(monkeypatch)
+
+    assert espelho.espelhar() == 1
+    # A regra das 2 horas: o primeiro post precisa ter saido ha mais tempo.
+    enviado = (now() - timedelta(hours=3)).isoformat()
+    cenario["conn"].execute(
+        "UPDATE posts SET status = 'sent', sent_at = ?, created_at = ?",
+        (enviado, enviado),
+    )
+    cenario["mensagens"] = [mensagem(id_msg="BBB")]
+    assert espelho.espelhar() == 1
+
+    assert chamadas == ["https://meli.la/2ihU8vq"]
+    assert len(posts(cenario)) == 2
+
+
+def test_o_mesmo_link_do_encurtador_abre_a_pagina_dele_uma_vez(luh, monkeypatch):
+    abertas = []
+    pagina = espelho._abrir_encurtador
+
+    def contada(url, proprios):
+        abertas.append(url)
+        return pagina(url, proprios)
+
+    monkeypatch.setattr(espelho, "_abrir_encurtador", contada)
+
+    assert espelho.espelhar() == 1
+    # A regra das 2 horas: o primeiro post precisa ter saido ha mais tempo.
+    enviado = (now() - timedelta(hours=3)).isoformat()
+    luh["conn"].execute(
+        "UPDATE posts SET status = 'sent', sent_at = ?, created_at = ?",
+        (enviado, enviado),
+    )
+    luh["mensagens"] = [mensagem(texto=TEXTO_LUH, id_msg="BBB", foto=False)]
+    assert espelho.espelhar() == 1
+
+    assert abertas == [LINK_DELA]
+
+
+def test_link_que_falhou_nao_fica_guardado(cenario, monkeypatch):
+    pista = Pista(
+        external_id="MLB1234567",
+        titulo="Kit 4 Shorts",
+        origem="",
+        url="https://www.mercadolivre.com.br/kit/p/MLB1234567",
+    )
+    chamadas = _contando_produto_do_link(monkeypatch, [None, pista])
+
+    assert espelho.espelhar() == 0
+    assert espelho.espelhar() == 1
+    assert len(chamadas) == 2
+
+
+def test_link_guardado_vence_em_24_horas(cenario, monkeypatch):
+    agora = [1000.0]
+    monkeypatch.setattr(espelho, "_relogio", lambda: agora[0])
+    chamadas = _contando_produto_do_link(monkeypatch)
+    prazo = espelho.CACHE_HORAS * 3600
+
+    espelho.espelhar()
+    agora[0] += prazo - 1
+    cenario["mensagens"] = [mensagem(id_msg="BBB")]
+    espelho.espelhar()
+    assert len(chamadas) == 1
+
+    agora[0] += 2
+    cenario["mensagens"] = [mensagem(id_msg="CCC")]
+    espelho.espelhar()
+    assert len(chamadas) == 2
+
+
+# ---------- pagina do ML: guardada, com pausa e disjuntor ----------
+
+
+def test_link_builder_fora_nao_baixa_a_pagina_de_novo(cenario, monkeypatch):
+    cenario["builder"] = Builder(quebra=True)
+    chamadas = _contando_produto_do_link(monkeypatch)
+
+    for _ in range(3):
+        assert espelho.espelhar() == 0
+
+    assert chamadas == ["https://meli.la/2ihU8vq"]
+
+
+def test_pagina_aberta_sem_produto_tambem_fica_guardada(cenario, monkeypatch):
+    sem_cartao = Pista(external_id="MLB1234567", titulo="Selecao", origem="")
+    chamadas = _contando_produto_do_link(monkeypatch, [sem_cartao])
+
+    for _ in range(3):
+        assert espelho.espelhar() == 0
+
+    assert len(chamadas) == 1
+
+
+def test_pausa_antes_de_cada_pagina_baixada(cenario, monkeypatch):
+    pausas = []
+    monkeypatch.setattr(espelho, "_dormir", pausas.append)
+    cenario["builder"] = Builder(quebra=True)
+
+    espelho.espelhar()
+    espelho.espelhar()
+
+    assert pausas == [espelho.PAUSA_ENTRE_PAGINAS] == [0.8]
+
+
+def _recusando(monkeypatch, cenario, quantas):
+    """Mensagens com links diferentes e nenhuma pagina abrindo."""
+    monkeypatch.setenv("ML_BLOQUEIO_LIMITE", "3")
+    monkeypatch.delenv("ML_BLOQUEIO_PAUSA_MINUTOS", raising=False)
+    cenario["mensagens"] = [
+        mensagem(f"Por R$ 50,00\nhttps://meli.la/{n}", f"R{n}", idade=60 - n)
+        for n in range(quantas)
+    ]
+    chamadas = []
+    monkeypatch.setattr(espelho, "produto_do_link", chamadas.append)
+    return chamadas
+
+
+def test_paginas_recusadas_param_de_ser_pedidas(cenario, monkeypatch, caplog):
+    chamadas = _recusando(monkeypatch, cenario, 6)
+
+    assert espelho.espelhar() == 0
+    assert espelho.espelhar() == 0
+
+    assert chamadas == [f"https://meli.la/{n}" for n in range(3)]
+    erros = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(erros) == 1
+    # Suspensa nao avisa: o erro ja disse.
+    assert "suspensas" not in "".join(
+        r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+    )
+
+
+def test_o_mesmo_link_que_falha_nao_derruba_as_paginas(cenario, monkeypatch, caplog):
+    chamadas = _recusando(monkeypatch, cenario, 1)
+
+    for _ in range(6):
+        espelho.espelhar()
+
+    # Continua sendo tentado a cada leitura, mas conta uma vez so.
+    assert chamadas == ["https://meli.la/0"] * 6
+    assert not espelho.PAGINAS_SOCIAIS.aberto
+    assert not [r for r in caplog.records if r.levelno == logging.ERROR]
+
+
+def test_sucesso_depois_da_pausa_volta_a_baixar(cenario, monkeypatch):
+    agora = [1000.0]
+    monkeypatch.setattr(espelho.PAGINAS_SOCIAIS, "relogio", lambda: agora[0])
+    _recusando(monkeypatch, cenario, 6)
+    espelho.espelhar()
+    abertas = []
+
+    def produto(url):
+        abertas.append(url)
+        n = 1000000 + int(url.rsplit("/", 1)[1])
+        return Pista(
+            external_id=f"MLB{n}",
+            titulo=f"Produto {n}",
+            origem="",
+            url=f"https://www.mercadolivre.com.br/p/MLB{n}",
+        )
+
+    monkeypatch.setattr(espelho, "produto_do_link", produto)
+    espelho.espelhar()
+    assert abertas == []
+
+    agora[0] += 3600.0  # o padrao de ML_BLOQUEIO_PAUSA_MINUTOS
+    assert espelho.espelhar() == 6
+    assert len(abertas) == 6
+
+
+@pytest.mark.parametrize(
+    "texto, linha, esperado",
+    [
+        (
+            "É MUITO ADULTO\n\n✅ *Jogo De Mantimentos Mickey C/5 Peças*\n"
+            "Por R$ 39,90\nhttps://amzn.divulgador.link/x",
+            2,
+            "Jogo De Mantimentos Mickey C/5 Peças",
+        ),
+        (
+            "*PRA EXIBIR ESSES BÍCEPS*\nRegata Masculina Nike Sportswear",
+            1,
+            "PRA EXIBIR ESSES BÍCEPS",
+        ),
+        # Faltam linhas: vale a primeira, e o link sai do nome.
+        ("Kit Panelas Tramontina https://meli.la/x", 2, "Kit Panelas Tramontina"),
+        ("", 1, ""),
+    ],
+)
+def test_titulo_da_mensagem(texto, linha, esperado):
+    assert espelho.titulo_da_mensagem(texto, linha) == esperado
+
+
+def test_amazon_pelo_divulgador_leva_a_nossa_tag_e_o_titulo_da_linha_2(
+    cenario, monkeypatch
+):
+    _com_opcoes(
+        monkeypatch,
+        {
+            "destino": DESTINO,
+            "jid": "3@g.us",
+            "titulo_na_linha": 2,
+            "encurtadores": ["amzn.divulgador.link"],
+        },
+    )
+    monkeypatch.setattr(espelho, "amazon_partner_tag", lambda: "nossa-20")
+    # A Amazon nao e pedida: so o salto do encurtador, que a entrega como destino.
+    _paginas(
+        monkeypatch,
+        {
+            "/zU4ny8gc": grupo_wa.httpx.Response(
+                302,
+                headers={"location": "https://www.amazon.com.br/gp/product/B07CVYFVKN"},
+            )
+        },
+    )
+    cenario["mensagens"] = [
+        mensagem(
+            texto="AGORA TU PEGA TUA 50TONA\n"
+            "📺 *Smart TV Samsung 50 Crystal UHD 4K*\n"
+            "Por R$ 2.199,00\nhttps://amzn.divulgador.link/zU4ny8gc",
+            foto=False,
+        )
+    ]
+
+    assert espelho.espelhar() == 1
+
+    (post,) = posts(cenario)
+    assert "https://www.amazon.com.br/dp/B07CVYFVKN?tag=nossa-20" in post["copy"]
+    assert "divulgador" not in post["copy"]
+    gravado = cenario["conn"].execute("SELECT title FROM products").fetchone()[0]
+    assert gravado == "Smart TV Samsung 50 Crystal UHD 4K"
+
+
+# ---------- repasse por tema, regra das 2 horas e lista exclude ----------
+
+CASA = "120363400000000001@g.us"
+POR_TEMA = {
+    "nome": "Economizei",
+    "jid": "9@g.us",
+    "destino": "tema",
+    "geral_por_hora": 2,
+}
+AIR_FRYER = "Air Fryer Mondial 4 litros"
+
+
+@pytest.fixture
+def por_tema(cenario, monkeypatch):
+    """Um grupo-fonte no modo por tema, com tres grupos nossos e a lista exclude."""
+    monkeypatch.setattr(espelho, "load_espelhos", lambda: [POR_TEMA])
+    monkeypatch.setattr(
+        espelho,
+        "load_grupos",
+        lambda: [
+            GrupoDestino(jid="", nome="Geral"),
+            GrupoDestino(jid=CASA, nome="Casa", temas=("air fryer", "panela")),
+            GrupoDestino(
+                jid=MULHERES, nome="Mulheres", temas=("body splash",), exclui=("cueca",)
+            ),
+        ],
+    )
+    monkeypatch.setattr(espelho, "load_exclude", lambda: ["celular"])
+    monkeypatch.setattr(espelho, "load_priority", lambda: ["samsung"])
+    cenario["titulos"] = titulos = {}
+
+    def produto(url):
+        n = int(url.rsplit("/", 1)[1])
+        return Pista(
+            external_id=f"MLB{n}",
+            titulo=titulos.get(n, f"Produto numero {n} sem tema"),
+            origem="",
+            url=f"https://www.mercadolivre.com.br/p/MLB{n}",
+        )
+
+    monkeypatch.setattr(espelho, "produto_do_link", produto)
+    return cenario
+
+
+def oferta(numero, preco="50,00", id_msg=None):
+    return mensagem(
+        texto=f"Oferta {numero}\nPor R$ {preco}\nhttps://meli.la/{numero}",
+        id_msg=id_msg or f"M{numero}",
+        foto=False,
+    )
+
+
+def do_grupo(estado, jid):
+    return [p for p in posts(estado) if p["grupo_jid"] == jid]
+
+
+def destinos(estado):
+    return [p["grupo_jid"] for p in posts(estado)]
+
+
+def meta_da_mensagem(estado, id_msg):
+    linha = (
+        estado["conn"]
+        .execute(
+            "SELECT value FROM meta WHERE key = ?",
+            (f"espelho:{POR_TEMA['jid']}:{id_msg}",),
+        )
+        .fetchone()
+    )
+    return linha[0] if linha else None
+
+
+def ja_enviado(estado, numero, titulo, grupo_jid, horas, preco=50, pendente=False):
+    """Um post do bot, de prioridade 0, que saiu ha `horas` (ou espera na fila)."""
+    conn, produto = estado["conn"], f"mercadolivre:MLB{numero}"
+    conn.execute(
+        "INSERT OR IGNORE INTO products (id, source, external_id, title, url,"
+        " first_seen_at, last_seen_at) VALUES (?, 'mercadolivre', ?, ?, 'u', 'x', 'x')",
+        (produto, f"MLB{numero}", titulo),
+    )
+    post = create_post(conn, produto, preco, preco, 0, "do bot", grupo_jid=grupo_jid)
+    if not pendente:
+        quando = (now() - timedelta(hours=horas)).isoformat()
+        conn.execute(
+            "UPDATE posts SET status = 'sent', sent_at = ?, created_at = ? "
+            "WHERE id = ?",
+            (quando, quando, post),
+        )
+    return post
+
+
+def test_por_tema_vai_ao_grupo_do_tema_e_ao_geral(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    (casa,) = do_grupo(por_tema, CASA)
+    (geral,) = do_geral(por_tema)
+    assert len(posts(por_tema)) == 2
+    assert casa["copy"] == geral["copy"] == f"Oferta 1\nPor R$ 50,00\n{NOSSO}"
+    assert (casa["prioridade"], casa["origem"]) == (PRIORIDADE_ESPELHO, "tema")
+    assert (geral["prioridade"], geral["origem"]) == (1, "")
+    assert meta_da_mensagem(por_tema, "M1") == "enfileirada"
+
+
+def test_mensagem_que_dois_temas_aceitam_vai_aos_dois(por_tema):
+    por_tema["titulos"][1] = "Kit Body Splash e Panela Antiaderente"
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    assert destinos(por_tema) == [CASA, MULHERES, ""]
+
+
+def test_exclusao_do_grupo_tematico_continua_valendo(por_tema):
+    por_tema["titulos"][1] = "Body Splash e Cueca Boxer Kit"
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    assert destinos(por_tema) == [""]
+
+
+def test_sem_tema_vai_so_ao_geral_ate_a_cota(por_tema):
+    por_tema["mensagens"] = [oferta(n) for n in (1, 2, 3)]
+
+    assert espelho.espelhar() == 2
+
+    assert destinos(por_tema) == ["", ""]
+    assert numeros_no_geral(por_tema) == ["1", "2"]
+    assert meta_da_mensagem(por_tema, "M3") == "sem destino"
+
+
+def test_sem_tema_e_sem_preco_fica_sem_destino_e_nao_volta(por_tema, caplog):
+    caplog.set_level(logging.INFO)
+    por_tema["mensagens"] = [
+        mensagem(texto="Oferta 1\nhttps://meli.la/1", id_msg="M1", foto=False)
+    ]
+
+    assert espelho.espelhar() == 0
+    assert espelho.espelhar() == 0
+
+    assert posts(por_tema) == []
+    assert meta_da_mensagem(por_tema, "M1") == "sem destino"
+    assert caplog.text.count("sem destino") == 1
+    assert "sem preco claro para o Geral" in caplog.text
+
+
+def test_lista_exclude_barra_no_modo_por_tema(por_tema, caplog):
+    caplog.set_level(logging.INFO)
+    por_tema["titulos"][1] = "Celular Motorola Moto G84 256GB"
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 0
+
+    assert posts(por_tema) == []
+    assert "lista exclude" in caplog.text
+    assert meta_da_mensagem(por_tema, "M1") == "sem destino"
+
+
+def test_tema_do_priority_salva_da_lista_exclude(por_tema):
+    por_tema["titulos"][1] = "Celular Samsung Galaxy A15 128GB"
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    assert destinos(por_tema) == [""]
+
+
+def test_destino_fixo_nao_usa_a_lista_exclude(cenario, monkeypatch):
+    monkeypatch.setattr(espelho, "load_exclude", lambda: ["shorts"])
+
+    assert espelho.espelhar() == 1
+
+    assert destinos(cenario) == [DESTINO]
+
+
+def test_grupo_que_repete_o_produto_sai_uma_vez_em_2_horas(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    por_tema["mensagens"] = [oferta(1, id_msg="A"), oferta(1, id_msg="B")]
+
+    assert espelho.espelhar() == 1
+
+    assert destinos(por_tema) == [CASA, ""]
+    assert meta_da_mensagem(por_tema, "B") == "sem destino"
+
+
+def test_produto_que_o_grupo_recebeu_ha_menos_de_2_horas_nao_repete(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    ja_enviado(por_tema, 1, AIR_FRYER, CASA, horas=0.5)
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    assert [p["copy"] for p in do_grupo(por_tema, CASA)] == ["do bot"]
+    assert len(do_geral(por_tema)) == 1
+
+
+def test_depois_de_2_horas_o_produto_volta(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    ja_enviado(por_tema, 1, AIR_FRYER, CASA, horas=3)
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    assert [p["status"] for p in do_grupo(por_tema, CASA)] == ["sent", "pending"]
+
+
+def test_post_do_bot_na_fila_e_trocado_pelo_repasse(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    do_bot = ja_enviado(por_tema, 1, AIR_FRYER, CASA, horas=0, pendente=True)
+    por_tema["mensagens"] = [oferta(1)]
+
+    assert espelho.espelhar() == 1
+
+    antigo, repasse = do_grupo(por_tema, CASA)
+    assert (antigo["id"], antigo["status"]) == (do_bot, "expired")
+    assert antigo["error"] == "substituido pelo espelho"
+    assert (repasse["status"], repasse["origem"]) == ("pending", "tema")
+
+
+def test_copia_mais_barata_no_geral_em_menos_de_2_horas_nao_sai(por_tema):
+    por_tema["titulos"][1] = AIR_FRYER
+    ja_enviado(por_tema, 1, AIR_FRYER, "", horas=1, preco=50)
+    por_tema["mensagens"] = [oferta(1, preco="40,00")]
+
+    assert espelho.espelhar() == 1
+
+    assert [p["copy"] for p in do_geral(por_tema)] == ["do bot"]
+    assert len(do_grupo(por_tema, CASA)) == 1
+
+
+# ---------- preco sem "R$" (Economi-Z, @oreidapromobr) ----------
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [
+        (
+            "✅ *Coqueteleira 700ml Dark Lab*\n🔥 ~DE 39~ | *POR 19,90*\n🔗 https://x",
+            (19.9, 39.0),
+        ),
+        (
+            "🥔 *DuoPack Pringles Nacho 200g*\n🔥 *POR 19,90* _(9,95 cada)_\n🔗 https://x",
+            (19.9, 0.0),
+        ),
+        (
+            "✅ *Regata Nike*\n🔥 ~DE 129,99~ | *POR 56,99 no Pix*\n"
+            "🎟️ CUPOM: *TUDOPOR59*\n🔗 https://x",
+            (56.99, 129.99),
+        ),
+        (
+            "✅ *NIVEA MEN Roll-on*\n🔥 *POR 7,57* _(Mínimo: 4 un.)_\n"
+            "🎟️  Desconto de 15% na finalização\n🔗 https://x",
+            (7.57, 0.0),
+        ),
+        (
+            "Aspirador Wap Car Portátil 420ml 12v\nDe: 179 | Por: R$63 👑\nLink: https://x",
+            (63.0, 179.0),
+        ),
+        (
+            "Kit De 6 Pares Lupo De Meias Sapatilha\nDe: 89 | Por: R$38 👑\nLink: https://x",
+            (38.0, 89.0),
+        ),
+        ("TV Samsung\n~DE 2.999,00~ | *POR 1.299,90*", (1299.9, 2999.0)),
+    ],
+)
+def test_preco_sem_cifrao(texto, esperado):
+    assert espelho._precos_anunciados(texto) == esperado
+
+
+def test_inteiro_sem_cifrao_depois_de_por_nao_e_preco():
+    assert espelho._precos_anunciados("Leve 3 por 2 unidades\nR$ 50,00") == (50.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [
+        # "de <N>" no fim do nome nao e preco riscado quando o preco esta abaixo.
+        ("*Papel Sulfite A4 Chamex Resma de 500*\n*POR 29,90*", (29.9, 0.0)),
+        ("Coleção de 2024\n*POR 19,90*", (19.9, 0.0)),
+        # Com "R$" o riscado continua valendo em qualquer linha antes do preco.
+        ("De R$ 99,90\nPor R$ 49,90", (49.9, 99.9)),
+    ],
+)
+def test_riscado_sem_cifrao_so_vale_na_linha_do_preco(texto, esperado):
+    assert espelho._precos_anunciados(texto) == esperado
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        # Valor depois de "de" que e quantidade, medida ou porcentagem, e nao preco.
+        "Kit de 12 Meias\n🔥 *POR 9,90*",
+        "Desconto de 15% na finalizacao\n🔥 *POR 7,57*",
+        "Aspirador de 500ml\nPor: R$ 63",
+    ],
+)
+def test_de_com_quantidade_medida_ou_porcentagem_nao_e_riscado(texto):
+    assert espelho._precos_anunciados(texto)[1] == 0.0
+
+
+def test_sem_tema_com_preco_sem_cifrao_vai_ao_geral(por_tema):
+    por_tema["mensagens"] = [
+        mensagem(
+            texto="Gel Bio-Oil Incolor 50ml\n🔥 ~DE 36~ | *POR 13,12*\nhttps://meli.la/1",
+            id_msg="M1",
+            foto=False,
+        )
+    ]
+
+    assert espelho.espelhar() == 1
+
+    (geral,) = posts(por_tema)
+    assert geral["grupo_jid"] == ""
+    assert geral["price"] == 13.12
+    assert meta_da_mensagem(por_tema, "M1") == "enfileirada"
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Cupom por 5,00 de desconto\nPor: R$ 63",
+        "Frete por 12,50\nPOR R$ 63,00",
+    ],
+)
+def test_valor_com_cifrao_ganha_de_decimal_solto_depois_de_por(texto):
+    assert espelho._precos_anunciados(texto) == (63.0, 0.0)

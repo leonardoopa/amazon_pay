@@ -12,6 +12,7 @@ antiga, para o mesmo post nunca sair duas vezes.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 import threading
@@ -23,7 +24,13 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from promo import pipeline  # noqa: E402
-from promo.db import PRIORIDADE_ESPELHO, SCHEMA, create_post, record_offer  # noqa: E402
+from promo.db import (  # noqa: E402
+    ORIGEM_TEMA,
+    PRIORIDADE_ESPELHO,
+    SCHEMA,
+    create_post,
+    record_offer,
+)
 from promo.delivery import NotConnected  # noqa: E402
 from promo.models import Offer  # noqa: E402
 
@@ -67,7 +74,12 @@ def agora() -> datetime:
 
 
 def enfileirar(
-    conn, nome: str, grupo: str = GERAL, prioridade: int = 0, idade_min: float = 1.0
+    conn,
+    nome: str,
+    grupo: str = GERAL,
+    prioridade: int = 0,
+    idade_min: float = 1.0,
+    origem: str = "",
 ) -> int:
     """Um post pendente, criado `idade_min` minutos atras."""
     oferta = Offer(
@@ -87,6 +99,7 @@ def enfileirar(
         f"texto {nome}",
         grupo_jid=grupo,
         prioridade=prioridade,
+        origem=origem,
     )
     criado = (agora() - timedelta(minutes=idade_min)).isoformat()
     conn.execute("UPDATE posts SET created_at = ? WHERE id = ?", (criado, post_id))
@@ -544,9 +557,7 @@ def test_o_espelho_passa_na_frente_dos_outros_grupos(banco, monkeypatch):
 def _mirror_pendente(banco, monkeypatch, livres, ha_segundos=120):
     monkeypatch.setattr(pipeline, "destinos_sem_intervalo", lambda: set(livres))
     ja_enviado(banco, "ANTES", MULHERES, ha_segundos=ha_segundos)
-    return enfileirar(
-        banco, "ESPELHO", grupo=MULHERES, prioridade=PRIORIDADE_ESPELHO
-    )
+    return enfileirar(banco, "ESPELHO", grupo=MULHERES, prioridade=PRIORIDADE_ESPELHO)
 
 
 def test_espelho_sem_intervalo_nao_espera_o_grupo(banco, monkeypatch):
@@ -613,3 +624,86 @@ def test_espelho_sem_intervalo_sai_quando_os_outros_nao_podem(banco, monkeypatch
 
     assert status(banco, espelhada) == "sent"
     assert status(banco, geral) == "pending"
+
+
+# ---------- repasse por tema: sem a isencao do espelho de destino fixo ----------
+
+
+def test_repasse_por_tema_espera_o_intervalo_mesmo_em_grupo_liberado(
+    banco, monkeypatch
+):
+    """A isencao e do espelho que copia o grupo para um destino fixo. O repasse
+    por tema cai no mesmo grupo, mas nao e tudo o que o grupo-fonte posta."""
+    monkeypatch.setattr(pipeline, "destinos_sem_intervalo", lambda: {MULHERES})
+    ja_enviado(banco, "ANTES", MULHERES, ha_segundos=120)
+    tema = enfileirar(
+        banco,
+        "TEMA",
+        grupo=MULHERES,
+        prioridade=PRIORIDADE_ESPELHO,
+        origem=ORIGEM_TEMA,
+    )
+
+    pipeline.drip_once(EntregaFalsa())
+
+    assert status(banco, tema) == "pending"
+
+
+def test_espelho_fixo_sai_sem_intervalo_antes_do_repasse_por_tema(banco, monkeypatch):
+    """Na mesma faixa o espelho fixo e a cabeca da fila do grupo, mesmo tendo
+    chegado depois: o repasse por tema na frente o seguraria."""
+    monkeypatch.setattr(pipeline, "destinos_sem_intervalo", lambda: {MULHERES})
+    ja_enviado(banco, "ANTES", MULHERES, ha_segundos=120)
+    tema = enfileirar(
+        banco,
+        "TEMA",
+        grupo=MULHERES,
+        prioridade=PRIORIDADE_ESPELHO,
+        origem=ORIGEM_TEMA,
+        idade_min=5.0,
+    )
+    fixo = enfileirar(banco, "FIXO", grupo=MULHERES, prioridade=PRIORIDADE_ESPELHO)
+
+    pipeline.drip_once(EntregaFalsa())
+
+    assert status(banco, fixo) == "sent"
+    assert status(banco, tema) == "pending"
+
+
+def test_repasse_por_tema_passa_na_frente_quando_o_intervalo_do_grupo_passou(
+    banco, monkeypatch
+):
+    """Sem a isencao ele e um espelho comum: respeitado o intervalo do grupo,
+    passa na frente dos outros grupos."""
+    monkeypatch.setattr(pipeline, "destinos_sem_intervalo", lambda: {MULHERES})
+    ja_enviado(banco, "ANTES", MULHERES, ha_segundos=1000)
+    geral = enfileirar(banco, "GERAL", idade_min=5.0)
+    tema = enfileirar(
+        banco,
+        "TEMA",
+        grupo=MULHERES,
+        prioridade=PRIORIDADE_ESPELHO,
+        origem=ORIGEM_TEMA,
+    )
+
+    pipeline.drip_once(EntregaFalsa())
+
+    assert status(banco, tema) == "sent"
+    assert status(banco, geral) == "pending"
+
+
+def test_destino_por_tema_nao_entra_nos_destinos_sem_intervalo(tmp_path):
+    arquivo = tmp_path / "watchlist.json"
+    arquivo.write_text(
+        json.dumps(
+            {
+                "grupos_espelho": [
+                    {"destino": "tema", "sem_intervalo": True},
+                    {"destino": MULHERES, "sem_intervalo": True},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert pipeline.destinos_sem_intervalo(arquivo) == {MULHERES}
