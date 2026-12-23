@@ -130,3 +130,42 @@ def test_banco_antigo_ganha_a_coluna_verified(tmp_path, monkeypatch):
         # Herda como verificado: o dado antigo era lido assim, e marcar tudo
         # como repasse apagaria a prova real que existe.
         assert linha["verified"] == 1
+
+
+def test_banco_antigo_ganha_a_coluna_origem(tmp_path, monkeypatch):
+    """A origem separa o repasse por tema do espelho de destino fixo na fila.
+    Sem a migracao, todo INSERT de post falharia depois do deploy."""
+    caminho = tmp_path / "antigo.db"
+    monkeypatch.setenv("DB_PATH", str(caminho))
+
+    antigo = sqlite3.connect(caminho)
+    antigo.executescript(
+        """
+        CREATE TABLE products (
+            id TEXT PRIMARY KEY, source TEXT NOT NULL, external_id TEXT NOT NULL,
+            title TEXT NOT NULL, url TEXT NOT NULL, image_url TEXT, category TEXT,
+            first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL
+        );
+        CREATE TABLE posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            product_id TEXT NOT NULL REFERENCES products(id),
+            price REAL NOT NULL, baseline REAL NOT NULL, discount_pct REAL NOT NULL,
+            copy TEXT NOT NULL, status TEXT NOT NULL, error TEXT,
+            created_at TEXT NOT NULL, sent_at TEXT
+        );
+        """
+    )
+    antigo.commit()
+    antigo.close()
+
+    init_db()
+
+    with connect() as conn:
+        colunas = {linha["name"] for linha in conn.execute("PRAGMA table_info(posts)")}
+        assert "origem" in colunas
+        record_offer(conn, _oferta())
+        post_id = create_post(conn, "mercadolivre:MLB1", 10.0, 20.0, 50.0, "t", None)
+        linha = conn.execute(
+            "SELECT origem FROM posts WHERE id = ?", (post_id,)
+        ).fetchone()
+        assert linha["origem"] == ""

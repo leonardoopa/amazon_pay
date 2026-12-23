@@ -71,11 +71,25 @@ def sem_janela_de_silencio(monkeypatch):
 @pytest.fixture(autouse=True)
 def ml_sem_bloqueio():
     """A contagem de recusas do ML e do processo: um teste nao herda a do outro."""
+    from promo import espelho
     from promo.sources import ml_linkbuilder, mercadolivre, ml_ofertas
 
     mercadolivre.PRECOS.zerar()
     ml_ofertas.PAGINAS.zerar()
     ml_linkbuilder.esquecer_recusas()
+    espelho.PAGINAS_SOCIAIS.zerar()
+
+
+@pytest.fixture(autouse=True)
+def espelho_sem_links_guardados(monkeypatch):
+    """Os links resolvidos do espelho sao do processo: um teste nao herda os do outro.
+
+    A pausa antes de cada pagina do ML tambem sai: a suite nao espera de verdade.
+    """
+    from promo import espelho
+
+    espelho.esquecer_links()
+    monkeypatch.setattr(espelho, "_dormir", lambda segundos: None)
 
 
 @pytest.fixture(autouse=True)

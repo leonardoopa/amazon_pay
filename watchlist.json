@@ -1651,31 +1651,8 @@
       "limite": 25
     },
     {
-      "nome": "Economizei | 26",
-      "jid": "120363046034439841@g.us",
-      "limite": 25
-    },
-    {
-      "nome": "Promos Clube do Homem",
-      "jid": "120363432224575160@g.us",
-      "limite": 10,
-      "horas": 3
-    },
-    {
       "nome": "#173 PROMOS RADAR DO HOMEM",
       "jid": "120363433298687964@g.us",
-      "limite": 10,
-      "horas": 3
-    },
-    {
-      "nome": "Economi-Z #46",
-      "jid": "120363406661631632@g.us",
-      "limite": 10,
-      "horas": 3
-    },
-    {
-      "nome": "@oreidapromobr [422]",
-      "jid": "120363408915933983@g.us",
       "limite": 10,
       "horas": 3
     },
@@ -1687,7 +1664,7 @@
       "limite": 15
     }
   ],
-  "_comment_grupos_espelho": "Cada publicacao de `jid` sai igual (mesma foto, mesmo texto) no grupo `destino`, com os links trocados pelos nossos e a frente da fila. Sem Gemini. Mensagem com link que nao vira link nosso, ou sem link, nao sai. `sem_intervalo` faz o espelho sair sem esperar o intervalo do grupo de destino. `encurtadores` sao os dominios do grupo cuja pagina guarda o link da loja e a foto; `convite_deles` sao os enderecos de convite que viram o nosso (GROUP_INVITE_URL). `convite` poe o nosso convite no fim do texto. `geral_por_hora` e quantas copias da publicacao entram tambem no Geral a cada hora, respeitando o teto e a regra de repeticao dele; aviso de cupom e oferta sem preco nao vao. Ver `promo/espelho.py`.",
+  "_comment_grupos_espelho": "Cada publicacao de `jid` sai igual (mesma foto, mesmo texto) no grupo `destino`, com os links trocados pelos nossos e a frente da fila. Sem Gemini. Mensagem com link que nao vira link nosso, ou sem link, nao sai. `sem_intervalo` faz o espelho sair sem esperar o intervalo do grupo de destino. `encurtadores` sao os dominios do grupo cuja pagina guarda o link da loja e a foto; `convite_deles` sao os enderecos de convite que viram o nosso (GROUP_INVITE_URL). `convite` poe o nosso convite no fim do texto. `geral_por_hora` e quantas copias da publicacao entram tambem no Geral a cada hora, respeitando o teto e a regra de repeticao dele; aviso de cupom e oferta sem preco nao vao. `destino: \"tema\"` no lugar do grupo fixo manda a publicacao a todo grupo nosso cujos temas casam com o TITULO do produto (mesmas regras do `grupos`: temas, `exclui`, `exige`), mais a copia no Geral dentro de `geral_por_hora`; quem nenhum tema aceita vai so ao Geral, e neste modo produto da lista `exclude` nao sai em grupo nenhum (Radar do Bagg, MAENO e Luh seguem sem essa lista). `titulo_na_linha` e a linha da mensagem que guarda o nome do produto quando a pagina do link nao traz o titulo (padrao 1; 2 onde a primeira linha e chamada, como Economi-Z e @oreidapromobr). Em todo espelho, o mesmo produto nao entra na fila de um grupo que o recebeu ou espera nas ultimas 2 horas. Ver `promo/espelho.py`.",
   "grupos_espelho": [
     {
       "nome": "Radar do Bagg | Curadoria de Ofertas #2",
@@ -1710,6 +1687,33 @@
       "geral_por_hora": 3,
       "encurtadores": ["promosdele.com", "promosdaluh.com"],
       "convite_deles": ["promosdaluh.com/bio"]
+    },
+    {
+      "nome": "Economizei | 26",
+      "jid": "120363046034439841@g.us",
+      "destino": "tema",
+      "geral_por_hora": 3
+    },
+    {
+      "nome": "Promos Clube do Homem",
+      "jid": "120363432224575160@g.us",
+      "destino": "tema",
+      "geral_por_hora": 3
+    },
+    {
+      "nome": "Economi-Z #46",
+      "jid": "120363406661631632@g.us",
+      "destino": "tema",
+      "geral_por_hora": 2,
+      "titulo_na_linha": 2,
+      "encurtadores": ["amzn.divulgador.link"]
+    },
+    {
+      "nome": "@oreidapromobr [422]",
+      "jid": "120363408915933983@g.us",
+      "destino": "tema",
+      "geral_por_hora": 2,
+      "titulo_na_linha": 2
     }
   ],
   "_comment_comida_e_bebida": "Comida e bebida que os grupos-fonte postam: pedido do dono em 02/10/2026, depois de uma vodka do xet nao chegar ao grupo. Desde 18/11/2026, por decisao do dono, o repasse que casa aqui vai para o FIM da fila (faixa -1; ate entao era a faixa 2, a primeira): sai com a vaga que sobrar depois do resto do repasse e da nossa medicao. O freio por rodada continua sendo MAX_COMIDA_E_BEBIDA_POR_RODADA. Sao PALAVRAS INTEIRAS do titulo, sem acento e em minusculo, com plural: 'gin' nao pega 'ginastica' e 'mel' nao pega 'melhor'. Termo que cita a bebida sem ser ela (maquina de cafe, taca de vinho, perfume Vodka) fica em nao_e_comida, que vence.",

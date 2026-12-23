@@ -7,6 +7,7 @@ import logging
 import signal
 import sys
 import threading
+from collections import Counter
 
 from .config import (
     MercadoLivreConfig,
@@ -474,6 +475,50 @@ def cmd_wa_groups(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_espelho_ensaio(args: argparse.Namespace) -> int:
+    """Mostra onde cada mensagem recente dos grupos espelhados iria, sem gravar.
+
+    Le as mensagens pela Evolution e roda o caminho do espelho sobre uma copia
+    do banco. Serve para conferir um grupo-fonte novo ou uma regra nova antes de
+    ligar de verdade. Mensagem que o espelho ja tratou aparece como tal, sem ser
+    simulada.
+    """
+    from .espelho import ensaiar
+
+    linhas = ensaiar(args.horas, args.grupo)
+    if not linhas:
+        print(f"Nenhuma mensagem nas ultimas {args.horas:g} h.")
+        return 0
+
+    por_grupo: dict[str, list] = {}
+    for linha in linhas:
+        por_grupo.setdefault(linha.grupo, []).append(linha)
+        if linha.destinos:
+            saida = ", ".join(linha.destinos)
+            if linha.motivo:
+                saida += f"  ({linha.motivo})"
+        else:
+            saida = f"fora: {linha.motivo}"
+        print(
+            f"{linha.quando:%H:%M}  {linha.grupo:<22.22} {linha.titulo:<35.35} "
+            f"-> {saida}"
+        )
+
+    print()
+    for nome, do_grupo in por_grupo.items():
+        com_destino = [linha for linha in do_grupo if linha.destinos]
+        por_destino = Counter(d for linha in com_destino for d in linha.destinos)
+        detalhe = ", ".join(f"{d} {n}" for d, n in por_destino.most_common())
+        total = len(do_grupo)
+        print(
+            f"{nome}: {total} {'mensagem' if total == 1 else 'mensagens'}, "
+            f"{len(com_destino)} com destino"
+            + (f" ({detalhe})" if detalhe else "")
+            + f", {total - len(com_destino)} fora"
+        )
+    return 0
+
+
 def cmd_stats(_: argparse.Namespace) -> int:
     init_db()
     with connect() as conn:
@@ -857,6 +902,11 @@ COMMANDS = {
         cmd_test_whatsapp,
         "Manda uma mensagem de teste pelo backend ativo",
     ),
+    "espelho-ensaio": (
+        cmd_espelho_ensaio,
+        "Mostra onde iria cada mensagem recente dos grupos espelhados (nao grava; "
+        "ate 50 por grupo; a ja tratada aparece como tal)",
+    ),
     "stats": (cmd_stats, "Mostra o estado do banco"),
     "assistente": (
         cmd_assistente,
@@ -1000,6 +1050,18 @@ def main(argv: list[str] | None = None) -> int:
                 "--search",
                 default=None,
                 help="Mostra so os grupos cujo nome contem este texto",
+            )
+        if name == "espelho-ensaio":
+            sub.add_argument(
+                "--horas",
+                type=float,
+                default=3.0,
+                help="Quantas horas para tras olhar (padrao: 3)",
+            )
+            sub.add_argument(
+                "--grupo",
+                default="",
+                help="So os grupos-fonte cujo nome contem este texto",
             )
         if name == "wa-connect":
             sub.add_argument(

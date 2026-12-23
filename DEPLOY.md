@@ -712,3 +712,66 @@ chave.
 
 **Reboot.** O `restart: unless-stopped` no compose e o `systemctl enable docker`
 do passo 1 fazem tudo voltar sozinho.
+
+### Depois do deploy do repasse por tema
+
+Economizei, Promos Clube do Homem, Economi-Z e @oreidapromobr deixaram de ser
+grupos-fonte e passaram a `grupos_espelho` (`"destino": "tema"`). Logo depois do
+deploy, rode o ensaio, que só lê (não grava no banco, não pede link novo ao
+painel e não baixa foto):
+
+```bash
+docker compose exec amazon_pay python -m promo espelho-ensaio
+```
+
+Ele diz, para cada mensagem recente, para onde iria ou por que não sairia. Logo
+após o deploy o bot já leu a última hora, então muitas aparecem como
+`ja tratada pelo espelho` (`enfileirada`, `sem destino` ou `recusada`): essas não
+são simuladas de novo. `--horas` muda a janela de leitura (padrão 3) e `--grupo`
+olha um grupo só. São lidas no máximo as 50 mensagens mais recentes de cada grupo,
+cerca de 2 horas no Economizei.
+
+Nas 24 horas seguintes, olhe:
+
+- **Envios por grupo e por hora.** O Geral passa a ser quase todo repasse (as
+  cotas somam mais que as 11 vagas por hora dele), e em Esportes sobra pouca vaga
+  para o repasse por tema, porque o Radar do Bagg sai na frente. Nada disso sobe
+  os tetos de envio; o excesso expira.
+- **Expirados.** `posts_expired` no `/stats` (ou `promo stats`) vai crescer com o
+  que não coube na fila. Confira que o repasse de destino fixo (Radar do Bagg,
+  MAENO, Luh) não está entre os que expiram. Os posts das últimas 2 horas,
+  contados por grupo, origem, prioridade e situação:
+
+  ```bash
+  docker compose exec amazon_pay python -c "
+  import sqlite3
+  conn = sqlite3.connect('file:/app/data/promos.db?mode=ro', uri=True)
+  sql = '''
+      SELECT grupo_jid, origem, prioridade, status, COUNT(*)
+      FROM posts
+      WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-2 hours')
+      GROUP BY 1, 2, 3, 4
+      ORDER BY 1, 2, 3, 4
+  '''
+  for linha in conn.execute(sql):
+      print(linha)
+  "
+  ```
+
+  O destino fixo é `prioridade` 2 com `origem` vazia, e nele não deve aparecer
+  `expired` em quantidade. `origem` `tema` é o repasse por tema; `grupo_jid`
+  vazio é o Geral.
+- **Recusas de página do Mercado Livre.** O caminho `/social/` é o único que ainda
+  responde, e cada link resolvido fica guardado por 24 horas só para não martelá-lo.
+  Se as recusas (403 ou pedido de verificação) aparecerem no log, pare e avise,
+  porque insistir perde o caminho.
+- **Erros do Link Builder.** Link do Mercado Livre que não vira o nosso faz a
+  mensagem não sair; um aumento de erros aqui pode ser o
+  `ML_AFFILIATE_COOKIE` expirado (ver "O cookie do Mercado Livre expira").
+
+Para desfazer, tire os quatro grupos de `grupos_espelho` no `watchlist.json`,
+volte-os para `grupos_fonte` e faça o deploy de novo. Os valores de antes:
+
+- Economizei: `"limite": 25`, sem `horas`.
+- Promos Clube do Homem, Economi-Z e @oreidapromobr: `"limite": 10` e
+  `"horas": 3`.

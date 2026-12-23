@@ -444,10 +444,78 @@ caída (`NotConnected`, que o log identifica pedindo `wa-connect`).
 
 Um grupo não recebe a mesma publicação duas vezes no dia. O mesmo produto (mesmo
 anúncio, ou outro anúncio com o título igual) só volta no mesmo grupo se estiver
-mais barato. Grupos diferentes podem receber a mesma publicação. O espelho copia
-tudo o que o grupo dele postar, e o que ele publica conta contra o que o bot
-mandaria depois. A trava roda antes de cada envio, inclusive para o que entrou
-na fila à mão.
+mais barato. Grupos diferentes podem receber a mesma publicação. A trava roda
+antes de cada envio, inclusive para o que entrou na fila à mão.
+
+O espelho (o repasse de grupos de outras pessoas, abaixo) segue outra regra, a das
+**2 horas**: ele não enfileira um produto que já saiu, ou que espera na fila, no
+mesmo grupo nosso nas últimas 2 horas, venha de onde vier. O preço não conta:
+mais barato também espera. Vale para todo post que nasce do espelho, no grupo
+temático e na cópia do Geral. Mesmo produto é o mesmo anúncio ou o mesmo título
+limpo; "Malbec" e "Malbec Gold" são produtos diferentes. A cópia do Geral ainda
+passa pela regra do dia, descrita acima, antes de sair. Post do espelho no grupo
+temático fica fora dela, e o que ele publica conta contra o que o bot mandaria
+depois.
+
+### Repasse dos grupos de WhatsApp (espelho)
+
+Os grupos de `grupos_espelho` no `watchlist.json` não passam pelo Gemini: a foto e
+o texto são os do grupo, e só os links de loja viram os nossos (Amazon com a nossa
+tag, Mercado Livre pelo Link Builder). Mensagem com qualquer link que não vira
+nosso, como outra loja ou convite de outro grupo, não sai.
+
+`destino` diz para onde a publicação vai:
+
+- **Grupo fixo** (`"destino": "<jid>"`): sempre no mesmo grupo nosso, na frente da
+  fila. É o caso do Radar do Bagg (Esportes), do MAENO (Perfumes) e da Luh
+  (Mulheres).
+- **Por tema** (`"destino": "tema"`): a publicação vai a todo grupo temático nosso
+  que aceita o título do produto, pelas mesmas regras do `grupos` (temas, `exclui`,
+  `exige`). Mensagem que dois grupos aceitam vai aos dois. Como é o título que
+  decide, o rodapé da mensagem ("abra pelo celular") não barra a oferta. Produto
+  da lista `exclude` (bolsas, malas, celulares) não sai em grupo nenhum, com a
+  mesma exceção do `priority` de sempre; comida e bebida concorrem como as outras
+  ofertas. Quem nenhum tema aceita vai só ao Geral. Economizei, Promos Clube do
+  Homem, Economi-Z e @oreidapromobr usam este modo (mudança de 22/12/2026, quando
+  saíram de `grupos_fonte`).
+
+As demais opções de cada grupo:
+
+- `geral_por_hora`: quantas cópias da publicação entram também no Geral a cada
+  hora. Passam pelo teto do Geral, pela regra das 2 horas e pela regra do dia.
+  Cota: Economizei 3, Promos Clube do Homem 3, Economi-Z 2, @oreidapromobr 2. O que
+  não couber na fila expira em 60 minutos.
+- `titulo_na_linha`: qual linha da mensagem guarda o nome do produto quando a
+  página do link não traz o título (padrão 1). Em Economi-Z e @oreidapromobr a
+  primeira linha é uma chamada e o nome vem na segunda, então o valor é 2.
+- `encurtadores`: domínios do próprio grupo cuja página aponta para a loja. O
+  Economi-Z declara `amzn.divulgador.link`, que responde um redirecionamento direto
+  para a Amazon; assim o link vira o nosso sem baixar a página da Amazon.
+- `sem_intervalo`: o post sai sem esperar o intervalo do grupo de destino. Só o
+  MAENO e a Luh têm. O repasse por tema espera o intervalo do grupo, e no mesmo
+  grupo o espelho de destino fixo sai antes dele.
+
+Link de loja já resolvido fica guardado por 24 horas, porque o mesmo link chega
+várias vezes e cada resolução do Mercado Livre é um pedido ao site deles.
+
+Para ver o que o repasse faria sem mandar nada, rode o ensaio, que só lê:
+
+```bash
+docker compose exec amazon_pay python -m promo espelho-ensaio
+```
+
+Ele lê as mensagens recentes dos grupos e diz, para cada uma, para onde iria ou
+por que não sairia. Não grava no banco, não pede link novo ao painel e não baixa
+foto. Mensagem que o espelho já tratou não é simulada de novo: aparece como
+`ja tratada pelo espelho`, com o que houve com ela. `--horas` define a janela de
+leitura (padrão 3) e `--grupo` limita o ensaio a um grupo. São lidas no máximo as
+50 mensagens mais recentes de cada grupo, o que no Economizei dá cerca de 2 horas:
+pedir mais horas não traz mais que isso.
+
+Para desfazer o repasse de um grupo, tire a entrada dele de `grupos_espelho` e
+volte-a para `grupos_fonte`, com os valores de antes: Economizei `"limite": 25`,
+sem `horas`; Promos Clube do Homem, Economi-Z e @oreidapromobr `"limite": 10` e
+`"horas": 3`.
 
 ## Fotos dos produtos
 
