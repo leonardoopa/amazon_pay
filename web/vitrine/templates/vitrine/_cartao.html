@@ -1,0 +1,30 @@
+{% load loja %}
+<a class="oferta" href="{% url 'vitrine:oferta' item.external_id %}" data-brilho>
+  <div class="oferta-foto" data-foto>
+    {% if item.foto %}
+      <img src="{{ item.foto }}" alt="{{ item.titulo }}" loading="lazy" width="400" height="400">
+    {% else %}
+      <span class="oferta-vazia">sem foto</span>
+    {% endif %}
+    {% if item.desconto %}<span class="etiqueta-desconto">-{{ item.desconto }}%</span>{% endif %}
+    {% if item.cupons %}<span class="etiqueta-minimo">com cupom</span>{% endif %}
+  </div>
+  <div class="oferta-corpo">
+    <p class="oferta-titulo">{{ item.titulo }}</p>
+    <div class="oferta-precos">
+      <span class="oferta-preco">{{ item.preco|reais }}</span>
+      {% comment %}
+        "média" só pode aparecer quando a baseline é a nossa mediana. No
+        repasse ela é o preço que a loja riscou: o mesmo rótulo nos dois casos
+        apresentaria o número da loja como medição nossa.
+      {% endcomment %}
+      {% if item.antes %}
+        <span class="oferta-media">{% if item.verificado %}média{% else %}preço da loja{% endif %} <s>{{ item.antes|reais }}</s></span>
+      {% endif %}
+    </div>
+    <div class="oferta-rodape">
+      <span>{{ item.nome_da_loja }}, {{ item.quando|ha_quanto }}</span>
+      <span class="oferta-ver">ver oferta</span>
+    </div>
+  </div>
+</a>

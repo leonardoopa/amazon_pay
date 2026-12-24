@@ -17,44 +17,12 @@ from types import SimpleNamespace
 from unittest import mock
 
 from django.core.cache import cache
-from django.template.loader import render_to_string
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from . import views
-from .forms import InscricaoForm
+from .banco_de_teste import ComBancoDoBot
 from .models import Post
-from .precos import montar_curva
-
-
-def _post(verificado: bool, preco=100.0, baseline=150.0, desconto=33.0):
-    return SimpleNamespace(
-        product_id="mercadolivre:MLB1",
-        price=preco,
-        baseline=baseline,
-        discount_pct=desconto,
-        verified=verificado,
-        sent_at="2026-08-20T10:00:00+00:00",
-        created_at="2026-08-20T09:00:00+00:00",
-        economia=Post.economia.fget(
-            SimpleNamespace(baseline=baseline, price=preco, verified=verificado)
-        ),
-    )
-
-
-def _item(verificado: bool, external_id="MLB1", desconto=33.0):
-    return {
-        "post": _post(verificado, desconto=desconto),
-        "produto": SimpleNamespace(
-            id=f"mercadolivre:{external_id}",
-            external_id=external_id,
-            title=f"Produto {external_id}",
-            image_url="https://http2.mlstatic.com/foto.jpg",
-        ),
-        "external_id": external_id,
-        "quando": None,
-        "verificado": verificado,
-    }
 
 
 class EconomiaTests(TestCase):
@@ -69,30 +37,39 @@ class EconomiaTests(TestCase):
         self.assertEqual(Post.economia.fget(post), 50.0)
 
 
-class DestaqueTests(TestCase):
+class DestaqueTests(ComBancoDoBot):
     """O produto do topo e a vitrine que rola são os dois lugares onde a
     página afirma medição com mais ênfase: número grande e curva ao lado."""
 
-    databases = {"default", "promos"}
+    CAIU = [100.0] * 7 + [80.0]
 
-    def test_repasse_nunca_vira_destaque(self):
-        with mock.patch.object(views, "_historico", return_value=[100.0, 90.0, 80.0]):
-            escolhidas = views._com_curva([_item(verificado=False)], 4)
+    def _provas(self):
+        return [f["external_id"] for f in views._provas(views._itens(), 4)]
 
-        self.assertEqual(escolhidas, [])
+    def test_oferta_sem_historico_nunca_vira_destaque(self):
+        """O "de/por" da loja produz percentual maior justamente porque o preço
+        riscado é escolhido por ela."""
+        self.post(self.produto("MLB9"), preco=30, antes=100)
+        self.post(self.produto("MLB1", precos=self.CAIU), preco=80, antes=100)
 
-    def test_repasse_nao_desloca_oferta_medida_mesmo_com_desconto_maior(self):
-        """Ordenar por desconto punha o repasse na frente: o "de/por" da loja
-        produz percentual maior justamente porque o preço riscado é escolhido
-        por ela."""
-        itens = [
-            _item(verificado=False, external_id="MLB9", desconto=70.0),
-            _item(verificado=True, external_id="MLB1", desconto=20.0),
-        ]
-        with mock.patch.object(views, "_historico", return_value=[100.0, 90.0, 80.0]):
-            escolhidas = views._com_curva(itens, 4)
+        self.assertEqual(self._provas(), ["MLB1"])
 
-        self.assertEqual([i["external_id"] for i in escolhidas], ["MLB1"])
+    def test_o_numero_do_destaque_e_o_nosso_e_nao_o_da_loja(self):
+        self.post(self.produto(precos=self.CAIU), preco=80, antes=400)
+
+        self.assertEqual(views._provas(views._itens(), 4)[0]["queda"], 20)
+
+    def test_preco_acima_do_normal_nao_e_prova(self):
+        self.post(self.produto(precos=self.CAIU), preco=120, antes=400)
+
+        self.assertEqual(self._provas(), [])
+
+    def test_queda_de_ontem_vem_antes_da_queda_de_um_por_cento(self):
+        self.post(self.produto("MLB1", precos=self.CAIU), preco=99, antes=100)
+        velha = self.produto("MLB2", precos=self.CAIU)
+        self.post(velha, preco=80, antes=100, minutos=60 * 30)
+
+        self.assertEqual(self._provas(), ["MLB2", "MLB1"])
 
 
 class ContadoresTests(TestCase):
@@ -133,76 +110,48 @@ class ContadoresTests(TestCase):
         gerente.publicados.assert_not_called()
 
 
-class RotuloDoCardTests(TestCase):
+class RotuloDoCardTests(ComBancoDoBot):
     """Mesmo layout com rótulo diferente. O card não pode dizer "média" em
     cima de um número que a loja escolheu."""
 
-    def _html(self, itens):
-        return render_to_string(
-            "vitrine/home.html",
-            {
-                "ofertas": itens,
-                "esteira": [i for i in itens if i["verificado"]],
-                "tem_repasse": any(not i["verificado"] for i in itens),
-                "grupos": [],
-                "numeros": {
-                    "produtos": 1,
-                    "observacoes": 1,
-                    "ofertas_enviadas": 1,
-                    "economia_total": 1.0,
-                },
-                "janela_dias": 60,
-                "form": InscricaoForm(),
-            },
-        )
+    def _home(self, medida: int, quantas=1):
+        for n in range(quantas):
+            self.post(self.produto(f"MLB{n}"), medida=medida)
+        return self.client.get(reverse("vitrine:home"))
 
     def test_oferta_medida_diz_media(self):
-        html = self._html([_item(verificado=True)])
-        self.assertIn("média", html)
-        self.assertIn("economia de R$", html)
-        self.assertNotIn("preço da loja", html)
+        resposta = self._home(medida=1)
+        self.assertContains(resposta, "média <s>")
+        self.assertNotContains(resposta, "preço da loja")
 
     def test_repasse_diz_preco_da_loja(self):
-        html = self._html([_item(verificado=False)])
-        self.assertIn("preço da loja", html)
-        self.assertIn("desconto anunciado pela loja", html)
-        self.assertNotIn("economia de R$", html)
+        resposta = self._home(medida=0)
+        self.assertContains(resposta, "preço da loja <s>")
+        self.assertNotContains(resposta, "média <s>")
 
     def test_esteira_nao_leva_repasse(self):
         """A pílula passa rápido e não tem espaço para a ressalva."""
-        html = self._html([_item(verificado=False, external_id="MLB9")])
-        self.assertNotIn("pilula", html)
+        self.assertNotContains(self._home(medida=0, quantas=8), 'class="pilula"')
 
     def test_esteira_leva_oferta_medida(self):
-        html = self._html([_item(verificado=True, external_id="MLB1")])
-        self.assertIn("pilula", html)
+        self.assertContains(self._home(medida=1, quantas=8), 'class="pilula"')
 
 
-class PaginaDaOfertaTests(TestCase):
-    def _html(self, verificado: bool):
-        return render_to_string(
-            "vitrine/oferta.html",
-            {
-                "produto": SimpleNamespace(
-                    title="Monitor", image_url="https://http2.mlstatic.com/f.jpg"
-                ),
-                "post": _post(verificado),
-                "curva": montar_curva([150.0, 120.0, 100.0]),
-                "dias": 3,
-                "verificado": verificado,
-                "demonstracao": False,
-            },
-        )
+class PaginaDaOfertaTests(ComBancoDoBot):
+    def _pagina(self, medida: int):
+        self.post(self.produto(precos=[150.0, 120.0, 100.0]), medida=medida)
+        return self.client.get(reverse("vitrine:oferta", args=["MLB1"]))
 
     def test_medida_afirma_mediana(self):
-        html = self._html(True)
-        self.assertIn("mediana", html)
-        self.assertNotIn("o que a loja anuncia", html)
+        resposta = self._pagina(medida=1)
+        self.assertContains(resposta, "R$ 100,00")
+        self.assertNotContains(resposta, "preço da loja")
+        self.assertNotContains(resposta, "que a loja anuncia")
 
     def test_repasse_diz_de_onde_veio_o_desconto(self):
-        html = self._html(False)
-        self.assertIn("preço da loja", html)
-        self.assertIn("o que a loja anuncia", html)
+        resposta = self._pagina(medida=0)
+        self.assertContains(resposta, "preço da loja")
+        self.assertContains(resposta, "que a loja anuncia")
 
 
 class CabecalhosTests(TestCase):

@@ -269,6 +269,13 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 #
 # Dentro da rede do compose o host é o nome do serviço. O `ports` do
 # amazon_pay publica só em 127.0.0.1, então de fora ninguém alcança.
+# Fotos dos grupos reduzidas para a página (ver vitrine/fotos.py). Ficam no
+# volume: a imagem é recriada a cada deploy e jogaria o trabalho fora.
+FOTOS_LEVES = PROJECT_ROOT / os.getenv("DJANGO_FOTOS_DIR", "data/fotos-site")
+
+# Último recurso para link da Amazon sem post nosso (ver `views.ir`).
+AMAZON_PARTNER_TAG = os.getenv("AMAZON_PARTNER_TAG", "").strip()
+
 BOT_API_URL = os.getenv("BOT_API_URL", "http://amazon_pay:8000")
 # A mesma API_SECRET que o bot exige no header X-API-Key. Sem ela a tela
 # recebe 503 do próprio bot, que é o comportamento certo: melhor recusar do

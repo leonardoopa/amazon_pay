@@ -7,7 +7,7 @@ rodar migração em cima do `promos.db` — o que quebraria a coleta.
 from __future__ import annotations
 
 APP = "vitrine"
-MODELOS_DO_BOT = {"produto", "post", "historicopreco"}
+MODELOS_DO_BOT = {"produto", "post", "historicopreco", "linkafiliado"}
 BANCO_DO_BOT = "promos"
 
 

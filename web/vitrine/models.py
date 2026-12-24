@@ -71,9 +71,35 @@ class Grupo(models.Model):
 
     @classmethod
     def aberto(cls) -> "Grupo | None":
-        """Primeiro grupo com vaga — para onde o botão principal aponta."""
+        """Primeiro grupo com vaga — para onde o botão principal aponta.
+
+        O Geral vem antes dos grupos de assunto, seja qual for a `ordem`: quem
+        clica no botão sem assunto não pediu Perfumes.
+        """
+        com_vaga = [g for g in cls.objects.filter(ativo=True) if not g.lotado]
+        com_vaga.sort(key=lambda grupo: not grupo.geral)  # estável: mantém `ordem`
+        return com_vaga[0] if com_vaga else None
+
+    @property
+    def geral(self) -> bool:
+        return self.categoria.strip().casefold() in ("", "geral")
+
+    def e_do_tema(self, tema) -> bool:
+        if tema.jid and self.jid == tema.jid:
+            return True
+        if tema.geral:
+            return self.geral
+        return self.categoria.strip().casefold() == tema.nome.casefold()
+
+    @classmethod
+    def do_tema(cls, tema) -> "Grupo | None":
+        """O grupo com vaga deste assunto, pelo JID ou pela categoria.
+
+        Só existe depois que o dono cadastra o convite no /admin/: o watchlist
+        sabe o JID de cada grupo, mas não o link de entrada.
+        """
         for grupo in cls.objects.filter(ativo=True):
-            if not grupo.lotado:
+            if not grupo.lotado and grupo.e_do_tema(tema):
                 return grupo
         return None
 
@@ -115,6 +141,10 @@ class Clique(models.Model):
         ("hero", "chamada principal"),
         ("grupos", "cartão do grupo"),
         ("oferta", "página de oferta"),
+        ("lista", "lista de ofertas"),
+        ("preco", "consulta de preço"),
+        ("desafio", "desafio do dia"),
+        ("rodape", "rodapé"),
         # Não vem do site: é a assinatura no fim de cada post do WhatsApp.
         # Separada das demais porque mede outra coisa — quanto o grupo cresce
         # por encaminhamento, e não quanto a landing converte.
@@ -140,6 +170,29 @@ class Clique(models.Model):
 
     def __str__(self) -> str:
         return f"{self.origem} em {self.criado_em:%d/%m/%Y %H:%M}"
+
+
+class Saida(models.Model):
+    """Um clique em "Ver na loja".
+
+    É a venda em potencial, e antes não era contada em lugar nenhum. Guarda o
+    produto e de onde veio o clique; nada sobre quem clicou.
+    """
+
+    external_id = models.CharField("produto", max_length=40)
+    loja = models.CharField(max_length=20)
+    origem = models.CharField(max_length=20, blank=True)
+    com_afiliado = models.BooleanField(default=True)
+    criado_em = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-criado_em"]
+        verbose_name = "saída para a loja"
+        verbose_name_plural = "saídas para a loja"
+        indexes = [models.Index(fields=["criado_em"])]
+
+    def __str__(self) -> str:
+        return f"{self.external_id} em {self.criado_em:%d/%m/%Y %H:%M}"
 
 
 # ---------- Espelho do banco do bot (somente leitura) ----------
@@ -178,6 +231,10 @@ class PostManager(models.Manager):
         """Ofertas que realmente foram enviadas — é o que vira vitrine."""
         return self.get_queryset().filter(status="sent").order_by("-created_at")
 
+    def enviados(self):
+        """Os enviados na ordem em que chegaram aos grupos."""
+        return self.get_queryset().filter(status="sent").order_by("-sent_at", "-id")
+
     def medidos(self):
         """Só o que foi medido contra a nossa mediana.
 
@@ -209,6 +266,8 @@ class Post(models.Model):
     error = models.TextField(null=True)
     created_at = models.TextField()
     sent_at = models.TextField(null=True)
+    # JID do grupo que recebeu. Vazio = o Geral.
+    grupo_jid = models.TextField(default="")
 
     objects = PostManager()
 
@@ -226,6 +285,19 @@ class Post(models.Model):
         if not self.verified:
             return 0.0
         return max(0.0, self.baseline - self.price)
+
+
+class LinkAfiliado(models.Model):
+    """Tabela `affiliate_links`: o nosso link curto de cada produto."""
+
+    product_id = models.TextField(primary_key=True)
+    url = models.TextField()
+
+    objects = ProdutoManager()
+
+    class Meta:
+        managed = False
+        db_table = "affiliate_links"
 
 
 class HistoricoPreco(models.Model):

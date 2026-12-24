@@ -1,0 +1,56 @@
+{% extends "vitrine/base.html" %}
+{% load loja %}
+{% block title %}{% if q %}Preço de {{ q|truncatechars:40 }}{% else %}Consultar preço{% endif %} | Comunidade do Desconto{% endblock %}
+{% block description %}Cole o link ou digite o nome do produto e veja quanto ele custou nos últimos dias.{% endblock %}
+{% block og_title %}Esse preço é bom mesmo?{% endblock %}
+{% block og_description %}Cole o link do produto e veja quanto ele custou nos últimos dias.{% endblock %}
+
+{% block conteudo %}
+<div class="container pagina">
+  <section class="captura captura-larga">
+    <div>
+      <h1>Esse preço é bom mesmo?</h1>
+      <p>Cole o link do Mercado Livre ou da Amazon, ou digite o nome do produto.</p>
+    </div>
+    {% include "vitrine/_busca_preco.html" %}
+  </section>
+
+  {% if fichas %}
+    <p class="resultado">{% if cheio %}Os {{ fichas|length }} com mais dias de preço guardado. Escreva mais do nome para achar outro.{% else %}{{ fichas|length }} produto{{ fichas|pluralize }} com preço guardado.{% endif %}</p>
+    {% for ficha in fichas %}
+      <article class="painel ficha{% if not ficha.curva %} ficha-curta{% endif %}">
+        <a class="ficha-foto" data-foto href="{% url 'vitrine:oferta' ficha.external_id %}" tabindex="-1" aria-hidden="true">{% if ficha.foto %}<img src="{{ ficha.foto }}" alt="" loading="lazy" width="200" height="200">{% endif %}</a>
+        <div class="ficha-texto">
+          <h2><a href="{% url 'vitrine:oferta' ficha.external_id %}">{{ ficha.titulo }}</a></h2>
+          <p class="ficha-preco">{{ ficha.preco|reais }}</p>
+          <p class="ficha-quando{% if ficha.velho %} velho{% endif %}">Visto em {{ ficha.ultimo_dia|date:"d/m/Y" }}.{% if ficha.velho %} Já pode ter mudado.{% endif %}</p>
+        </div>
+        {% if ficha.curva %}<div class="ficha-curva">{% include "vitrine/_grafico.html" with curva=ficha.curva dias=ficha.dias %}</div>{% endif %}
+        <div class="ficha-medidor">{% include "vitrine/_medidor.html" with veredito=ficha.veredito %}</div>
+      </article>
+    {% endfor %}
+  {% elif q %}
+    <div class="painel vazio">
+      <h2>Esse ainda não passou por aqui.</h2>
+      <p>{% if era_link %}Se for um link curto, abra o produto e copie o endereço inteiro. Também dá para procurar pelo nome.{% else %}Tente menos palavras: só a marca e o modelo.{% endif %}</p>
+    </div>
+  {% else %}
+    {% if exemplo %}
+      <section class="exemplo">
+        <h2>Um exemplo</h2>
+        <div class="detalhe-dados">
+          <div class="painel">
+            <p class="painel-produto"><a href="{% url 'vitrine:oferta' exemplo.external_id %}">{{ exemplo.titulo }}</a></p>
+            {% include "vitrine/_grafico.html" with curva=exemplo.curva dias=exemplo.dias %}
+          </div>
+          <div class="painel painel-medidor">{% include "vitrine/_medidor.html" with veredito=exemplo.veredito %}</div>
+        </div>
+      </section>
+    {% endif %}
+    <div class="explica">
+      <p>O nosso robô anota o menor preço que vê de cada produto, uma vez por dia.{% if numeros.observacoes %} São <b>{{ numeros.observacoes }}</b> preços de <b>{{ numeros.produtos }}</b> produtos até agora.{% endif %}</p>
+      <p>Com 7 dias ou mais, comparamos o preço de agora com a mediana: o valor do meio, com metade dos dias acima e metade abaixo. Com menos que isso, mostramos o que temos e não julgamos.</p>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

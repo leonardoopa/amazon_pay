@@ -1,5 +1,5 @@
 {% extends "vitrine/base.html" %}
-{% load l10n %}
+{% load l10n loja %}
 
 {% block conteudo %}
 
@@ -45,23 +45,21 @@
     </div>
 
     {% if destaque %}
-      <div class="hero-produto">
-        <span class="selo-queda">-{{ destaque.curva.desconto_pct|floatformat:0 }}%</span>
+      <a class="hero-produto" href="{% url 'vitrine:oferta' destaque.external_id %}">
+        <span class="selo-queda">-{{ destaque.queda }}%</span>
 
-        <div class="palco-produto">
-          {% if destaque.produto.image_url %}
-            <img src="{{ destaque.produto.image_url }}" alt="{{ destaque.produto.title }}"
-                 fetchpriority="high" width="600" height="600">
-          {% endif %}
+        <div class="palco-produto" data-foto>
+          <img src="{{ destaque.foto }}" alt="{{ destaque.titulo }}"
+               fetchpriority="high" width="600" height="600">
         </div>
 
         <div class="selo-preco">
-          <span class="selo-preco-rotulo">Agora</span>
-          <span class="selo-preco-valor">R$ {{ destaque.curva.atual|floatformat:2 }}</span>
+          <span class="selo-preco-rotulo">{% if destaque.item.esfriou %}Visto {{ destaque.item.quando|ha_quanto }}{% else %}Agora{% endif %}</span>
+          <span class="selo-preco-valor">{{ destaque.preco|reais }}</span>
           <span class="selo-preco-antes">mediana de {{ destaque.dias }} dias:
-            <s>R$ {{ destaque.curva.mediana|floatformat:2 }}</s></span>
+            <s>{{ destaque.curva.mediana|reais }}</s></span>
         </div>
-      </div>
+      </a>
     {% else %}
       <div class="painel">
         <div class="painel-topo">
@@ -93,17 +91,17 @@
       {% for item in esteira %}
         <a class="pilula" href="{% url 'vitrine:oferta' item.external_id %}"
            {% if volta == "2" %}aria-hidden="true" tabindex="-1"{% endif %}>
-          {% if item.produto.image_url %}
-            <img class="pilula-foto" src="{{ item.produto.image_url }}" alt="" loading="lazy">
+          {% if item.foto %}
+            <img class="pilula-foto" src="{{ item.foto }}" alt="" loading="lazy">
           {% endif %}
           <span class="pilula-info">
-            <span class="pilula-nome">{{ item.produto.title }}</span>
+            <span class="pilula-nome">{{ item.titulo }}</span>
             <span class="pilula-precos">
-              <span class="pilula-preco">R$ {{ item.post.price|floatformat:2 }}</span>
-              <s class="pilula-corte">R$ {{ item.post.baseline|floatformat:2 }}</s>
+              <span class="pilula-preco">{{ item.preco|reais }}</span>
+              <s class="pilula-corte">{{ item.antes|reais }}</s>
             </span>
           </span>
-          <span class="pilula-tag">-{{ item.post.discount_pct|floatformat:0 }}%</span>
+          <span class="pilula-tag">-{{ item.desconto }}%</span>
         </a>
       {% endfor %}
     {% endfor %}
@@ -134,6 +132,41 @@
   </div>
 </section>
 
+{% if ao_vivo %}
+<section class="secao" id="ao-vivo">
+  <div class="container vivo">
+    <div class="vivo-texto">
+      <h2>Saindo agora nos grupos.</h2>
+      <p class="secao-texto">
+        Esta lista se atualiza sozinha. Deixe a página aberta e veja a próxima
+        oferta chegar, com o preço da hora em que ela foi enviada.
+      </p>
+      <a class="botao botao-fantasma" href="{% url 'vitrine:ofertas' %}">Ver todas as ofertas</a>
+    </div>
+    <div class="painel vivo-painel">
+      <div class="painel-topo">
+        <span class="painel-rotulo"><span class="pulso" aria-hidden="true"></span>Ao vivo</span>
+        <span class="painel-rotulo" data-vivo-estado>últimas {{ ao_vivo|length }}</span>
+      </div>
+      <ol class="vivo-lista" data-vivo="{% url 'vitrine:agora' %}">
+        {% for item in ao_vivo %}
+          <li data-id="{{ item.external_id }}">
+            <a class="vivo-linha" href="{% url 'vitrine:oferta' item.external_id %}">
+              <span class="vivo-foto" data-foto>{% if item.foto %}<img src="{{ item.foto }}" alt="" loading="lazy" width="56" height="56">{% endif %}</span>
+              <span class="vivo-info">
+                <span class="vivo-titulo">{{ item.titulo }}</span>
+                <span class="vivo-quando"><time datetime="{{ item.quando|date:'c' }}" data-ha>{{ item.quando|ha_quanto }}</time> &middot; {{ item.nome_da_loja }}</span>
+              </span>
+              <span class="vivo-preco">{{ item.preco|reais }}{% if item.desconto %}<small>-{{ item.desconto }}%</small>{% endif %}</span>
+            </a>
+          </li>
+        {% endfor %}
+      </ol>
+    </div>
+  </div>
+</section>
+{% endif %}
+
 {% if vitrine %}
 <section class="vitrine" id="prova" data-vitrine>
   {% comment %}
@@ -155,8 +188,8 @@
             sem JavaScript o visitante continua vendo o produto.
           {% endcomment %}
           <div class="palco-produto{% if item.video %} palco-com-filme{% endif %}">
-            {% if item.produto.image_url %}
-              <img src="{{ item.produto.image_url }}" alt="{{ item.produto.title }}" loading="lazy">
+            {% if item.foto %}
+              <img src="{{ item.foto }}" alt="{{ item.titulo }}" loading="lazy">
             {% endif %}
             {% if item.video %}
               <video class="palco-filme" data-vitrine-video
@@ -175,12 +208,12 @@
               {% if item.demonstracao %}Exemplo{% else %}Prova{% endif %}
               em {{ item.dias }} dias de preço
             </span>
-            <h3>{{ item.produto.title }}</h3>
+            <h3>{{ item.titulo }}</h3>
             <div class="vitrine-precos">
               <span class="vitrine-preco">R$ {{ item.curva.atual|floatformat:2 }}</span>
               <span class="vitrine-antes">
                 mediana <s>R$ {{ item.curva.mediana|floatformat:2 }}</s>
-                &nbsp;·&nbsp; <strong>-{{ item.curva.desconto_pct|floatformat:0 }}%</strong>
+                {% if item.curva.desconto_pct >= 1 %}&nbsp;·&nbsp; <strong>-{{ item.curva.desconto_pct|floatformat:0 }}%</strong>{% endif %}
               </span>
             </div>
             <div class="vitrine-mini">
@@ -327,49 +360,57 @@
           etiqueta que não está na tela levanta dúvida sobre o que está.
         {% endcomment %}
         {% if tem_repasse %}
-          As que dizem <b>“preço da loja”</b> vieram da vitrine do Mercado
-          Livre e não passaram pela nossa medição — a etiqueta avisa, sempre.
+          As que dizem <b>“preço da loja”</b> não passaram pela nossa medição: o
+          desconto é o que a loja anuncia, e a etiqueta avisa, sempre.
         {% endif %}
       </p>
     </div>
 
     <div class="ofertas-grid" data-revelar>
       {% for item in ofertas %}
-        <a class="oferta" href="{% url 'vitrine:oferta' item.external_id %}">
-          <div class="oferta-foto">
-            {% if item.produto.image_url %}
-              <img src="{{ item.produto.image_url }}" alt="{{ item.produto.title }}" loading="lazy">
-            {% else %}
-              <span class="oferta-vazia">sem foto</span>
-            {% endif %}
-            <span class="etiqueta-desconto">-{{ item.post.discount_pct|floatformat:0 }}%</span>
-          </div>
-          <div class="oferta-corpo">
-            <p class="oferta-titulo">{{ item.produto.title }}</p>
-            <div class="oferta-precos">
-              <span class="oferta-preco">R$ {{ item.post.price|floatformat:2 }}</span>
-              {% comment %}
-                "média" só pode aparecer quando a baseline é a nossa mediana.
-                No repasse da vitrine do ML ela é o preço que a loja riscou —
-                o mesmo rótulo nos dois casos apresentaria o número da loja
-                como medição nossa.
-              {% endcomment %}
-              <span class="oferta-media">
-                {% if item.verificado %}média{% else %}preço da loja{% endif %}
-                <s>R$ {{ item.post.baseline|floatformat:2 }}</s>
-              </span>
-            </div>
-            <div class="oferta-rodape">
-              {% if item.verificado %}
-                <span>economia de R$ {{ item.post.economia|floatformat:2 }}</span>
-              {% else %}
-                <span>desconto anunciado pela loja</span>
-              {% endif %}
-              <span class="oferta-ver">ver curva</span>
-            </div>
-          </div>
-        </a>
+        {% include "vitrine/_cartao.html" %}
       {% endfor %}
+    </div>
+
+    <p class="ofertas-mais">
+      <a class="botao botao-fantasma" href="{% url 'vitrine:ofertas' %}">Ver todas, com filtro de preço e cupom</a>
+    </p>
+  </div>
+</section>
+{% endif %}
+
+<section class="secao" id="consulta">
+  <div class="container">
+    <div class="captura captura-larga" data-revelar>
+      <div>
+        <h2>Esse preço é bom mesmo?</h2>
+        <p>
+          Cole o link do produto ou digite o nome. A gente mostra a curva e diz
+          se o preço de agora está abaixo ou acima do normal.
+        </p>
+      </div>
+      {% include "vitrine/_busca_preco.html" %}
+    </div>
+  </div>
+</section>
+
+{% if pergunta %}
+<section class="secao" id="desafio">
+  <div class="container desafio-chamada">
+    <a class="desafio-foto" href="{% url 'vitrine:jogo' %}" data-foto tabindex="-1" aria-hidden="true">
+      <img src="{{ pergunta.foto }}" alt="" loading="lazy" width="480" height="480">
+    </a>
+    <div>
+      <h2>Quanto isso costuma custar?</h2>
+      <p class="secao-texto">
+        O desafio do dia: cinco produtos, três preços cada, e só um é o que ele
+        custa de verdade. Todo mundo joga os mesmos cinco. Dá para mandar o
+        placar no grupo da família.
+      </p>
+      <div class="desafio-opcoes" aria-hidden="true">
+        {% for opcao in pergunta.opcoes %}<span>{{ opcao|reais }}</span>{% endfor %}
+      </div>
+      <a class="botao" href="{% url 'vitrine:jogo' %}">Jogar o de hoje</a>
     </div>
   </div>
 </section>
@@ -381,19 +422,29 @@
       <span class="secao-etiqueta">Entrar</span>
       <h2>Escolha um grupo com vaga.</h2>
       <p class="secao-texto">
-        O WhatsApp limita membros por grupo. Quando um enche, abrimos outro —
-        o conteúdo é o mesmo em todos.
+        {% if por_assunto %}
+          Cada grupo recebe um assunto, e o Geral recebe de tudo um pouco.
+          Entre só no que interessa.
+        {% else %}
+          O WhatsApp limita membros por grupo. Quando um enche, abrimos outro —
+          o conteúdo é o mesmo em todos.
+        {% endif %}
       </p>
     </div>
 
     {% if grupos %}
       <div class="grupos-grid" data-revelar>
-        {% for grupo in grupos %}
+        {% for g in grupos %}{% with grupo=g.grupo %}
           <div class="grupo{% if grupo.lotado %} grupo-lotado{% endif %}">
             <div class="grupo-topo">
               <h3>{{ grupo.nome }}</h3>
               {% if grupo.categoria %}<span class="grupo-tag">{{ grupo.categoria }}</span>{% endif %}
             </div>
+            {% if g.fotos %}
+              <div class="grupo-fotos" aria-hidden="true">
+                {% for foto in g.fotos %}<span data-foto><img src="{{ foto }}" alt="" loading="lazy" width="80" height="80"></span>{% endfor %}
+              </div>
+            {% endif %}
             <div class="grupo-barra">
               <div class="grupo-preenchido{% if grupo.lotado %} cheio{% endif %}"
                    style="width: {{ grupo.ocupacao_pct }}%"></div>
@@ -408,10 +459,10 @@
             {% if grupo.lotado %}
               <span class="botao botao-desativado">Grupo lotado</span>
             {% else %}
-              <a class="botao" href="{% url 'vitrine:entrar' %}?de=grupos" target="_blank" rel="noopener">Entrar agora</a>
+              <a class="botao" href="{% url 'vitrine:entrar' %}?de=grupos{% if g.tema %}&amp;grupo={{ g.tema.slug }}{% endif %}" target="_blank" rel="noopener">Entrar agora</a>
             {% endif %}
           </div>
-        {% endfor %}
+        {% endwith %}{% endfor %}
       </div>
     {% else %}
       <p class="secao-texto">
