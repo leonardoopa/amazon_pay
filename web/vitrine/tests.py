@@ -8,6 +8,7 @@ existe (500 numa landing custa a visita inteira).
 from __future__ import annotations
 
 import os
+from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,11 +18,19 @@ from django.core.management import call_command
 from django.template.loader import render_to_string
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from . import views
 from .forms import InscricaoForm
 from .models import Grupo, Inscrito
 from .precos import montar_curva
+
+
+def _serie(precos):
+    """Um preço por dia, terminando em hoje."""
+    hoje = timezone.localdate()
+    dias = [hoje - timedelta(days=n) for n in reversed(range(len(precos)))]
+    return dias, precos
 
 
 class CurvaTests(TestCase):
@@ -257,15 +266,22 @@ class VitrineFixaTests(TestCase):
         return {
             "produto": self._produto(external_id),
             "external_id": external_id,
+            "titulo": f"Produto {external_id}",
+            "foto": "https://exemplo/foto.jpg",
+            "preco": 80.0,
+            "queda": 11,
             "curva": montar_curva([100.0, 90.0, 80.0]),
             "dias": 3,
             "video": None,
+            "item": SimpleNamespace(esfriou=False, cupons=()),
         }
 
     def test_a_vitrine_sai_na_ordem_declarada(self):
         with (
             mock.patch.object(views, "Produto", self._catalogo(views.VITRINE_FIXA)),
-            mock.patch.object(views, "_historico", return_value=[100.0, 90.0, 80.0]),
+            mock.patch.object(
+                views, "_serie", return_value=_serie([100.0, 90.0, 80.0])
+            ),
             mock.patch.object(
                 views, "_video_do_produto", side_effect=lambda id: f"/static/{id}.mp4"
             ),
@@ -281,7 +297,7 @@ class VitrineFixaTests(TestCase):
         presentes = views.VITRINE_FIXA[1:]
         with (
             mock.patch.object(views, "Produto", self._catalogo(presentes)),
-            mock.patch.object(views, "_historico", return_value=[100.0, 90.0]),
+            mock.patch.object(views, "_serie", return_value=_serie([100.0, 90.0])),
             mock.patch.object(views, "_video_do_produto", return_value=None),
         ):
             itens = views._fixos()
@@ -292,7 +308,7 @@ class VitrineFixaTests(TestCase):
         """Um ponto só não vira curva, e card sem gráfico não prova nada."""
         with (
             mock.patch.object(views, "Produto", self._catalogo(views.VITRINE_FIXA)),
-            mock.patch.object(views, "_historico", return_value=[100.0]),
+            mock.patch.object(views, "_serie", return_value=_serie([100.0])),
             mock.patch.object(views, "_video_do_produto", return_value=None),
         ):
             self.assertEqual(views._fixos(), [])
@@ -302,7 +318,7 @@ class VitrineFixaTests(TestCase):
             mock.patch.object(views, "_fixos", return_value=[self._item("FIXO")]),
             mock.patch.object(
                 views,
-                "_com_curva",
+                "_melhores_provas",
                 return_value=[self._item("DINAMICO1"), self._item("DINAMICO2")],
             ),
         ):
@@ -317,7 +333,7 @@ class VitrineFixaTests(TestCase):
             mock.patch.object(views, "_fixos", return_value=[]),
             mock.patch.object(
                 views,
-                "_com_curva",
+                "_melhores_provas",
                 return_value=[self._item("DINAMICO1"), self._item("DINAMICO2")],
             ),
         ):
@@ -330,7 +346,7 @@ class VitrineFixaTests(TestCase):
         falso = self._catalogo(views.VITRINE_FIXA, source=views.FONTE_DEMO)
         with (
             mock.patch.object(views, "Produto", falso),
-            mock.patch.object(views, "_historico", return_value=[100.0, 90.0]),
+            mock.patch.object(views, "_serie", return_value=_serie([100.0, 90.0])),
             mock.patch.object(views, "_video_do_produto", return_value=None),
         ):
             itens = views._fixos()
@@ -343,7 +359,7 @@ class VitrineFixaTests(TestCase):
         item["demonstracao"] = True
         with (
             mock.patch.object(views, "_fixos", return_value=[item]),
-            mock.patch.object(views, "_com_curva", return_value=[]),
+            mock.patch.object(views, "_melhores_provas", return_value=[]),
         ):
             resposta = self.client.get(reverse("vitrine:home"))
 
@@ -359,7 +375,7 @@ class VitrineFixaTests(TestCase):
         )
         with (
             mock.patch.object(views, "Produto", falso),
-            mock.patch.object(views, "_historico", return_value=[100.0, 90.0]),
+            mock.patch.object(views, "_serie", return_value=_serie([100.0, 90.0])),
             mock.patch.object(views, "_video_do_produto", return_value=None),
         ):
             itens = views._fixos()

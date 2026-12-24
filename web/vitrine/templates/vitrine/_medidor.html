@@ -1,0 +1,19 @@
+{% load loja %}
+{% comment %}
+  O velocímetro: à esquerda o menor preço que vimos, à direita o maior. O
+  ponteiro sai do zero e vai até o preço de agora. Com menos de sete dias ele
+  fica apagado, porque ainda não há com o que comparar.
+{% endcomment %}
+<div class="medidor medidor-{{ veredito.nivel }}" data-medidor style="--p:{{ veredito.posicao }}">
+  <svg viewBox="0 0 200 116" role="img" aria-label="{{ veredito.titulo }}. {{ veredito.detalhe }}">
+    <path class="medidor-arco arco-bom" pathLength="100" d="M20 100A80 80 0 0 1 60 30.7"/>
+    <path class="medidor-arco arco-meio" pathLength="100" d="M60 30.7A80 80 0 0 1 140 30.7"/>
+    <path class="medidor-arco arco-alto" pathLength="100" d="M140 30.7A80 80 0 0 1 180 100"/>
+    <g class="medidor-ponteiro"><path d="M96 100 100 34 104 100z"/><circle cx="100" cy="100" r="8"/></g>
+  </svg>
+  {% if veredito.nivel != "cedo" %}
+    <p class="medidor-pontas" aria-hidden="true"><span>menor<b>{{ veredito.menor|reais }}</b></span><span>maior<b>{{ veredito.maior|reais }}</b></span></p>
+  {% endif %}
+  <p class="medidor-titulo">{{ veredito.titulo }}</p>
+  <p class="medidor-detalhe">{{ veredito.detalhe }}</p>
+</div>

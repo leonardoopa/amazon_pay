@@ -1,0 +1,6 @@
+{% load loja %}
+<form class="captura-form" action="{% url 'vitrine:preco' %}" role="search">
+  <label class="so-leitor" for="q-preco">Link ou nome do produto</label>
+  <input id="q-preco" name="q" type="search" value="{{ q }}" placeholder="Link ou nome do produto" autocomplete="off" maxlength="500" required>
+  <button class="botao" type="submit">{% icone "lupa" %}Consultar</button>
+</form>
