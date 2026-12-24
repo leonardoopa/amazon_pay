@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from django import forms
 
+from . import feed
 from .models import Inscrito
 
 # Nome de campo que parece útil para um robô e não existe para o visitante.
@@ -9,6 +10,28 @@ from .models import Inscrito
 # campo. Um `name="url"` num formulário de e-mail é isca clássica justamente
 # porque robô de spam quer plantar link.
 CAMPO_ISCA = "url"
+
+
+class FiltroForm(forms.Form):
+    """Os filtros da lista de ofertas, lidos da URL.
+
+    Todo campo é opcional e valor inválido é ignorado: link antigo ou editado à
+    mão abre a lista sem aquele filtro, e nunca uma página de erro.
+    """
+
+    q = forms.CharField(required=False, max_length=80, strip=True)
+    loja = forms.ChoiceField(
+        required=False, choices=[("", "Todas"), *feed.LOJAS.items()]
+    )
+    de = forms.DecimalField(required=False, min_value=0, max_value=1_000_000)
+    ate = forms.DecimalField(required=False, min_value=0, max_value=1_000_000)
+    cupom = forms.BooleanField(required=False)
+    medidas = forms.BooleanField(required=False)
+    ordem = forms.ChoiceField(required=False, choices=list(feed.ORDENS.items()))
+
+    def valores(self) -> dict:
+        self.is_valid()
+        return {nome: self.cleaned_data.get(nome) for nome in self.fields}
 
 
 class InscricaoForm(forms.ModelForm):

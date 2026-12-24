@@ -454,6 +454,15 @@ anterior** em vez de zerar — ocupação zerada anunciaria vaga em grupo cheio.
 coluna "membros atualizados em" no admin diz se a sincronização ainda está
 viva.
 
+### Grupos por assunto
+
+O site mostra um cartão por grupo cadastrado, e a página de cada assunto
+(`/ofertas/perfumes/`, por exemplo) leva ao grupo daquele assunto. Para isso cada
+grupo precisa estar em `/admin/`, em **Grupos**, com o convite e a categoria
+preenchida com o nome do assunto: `Mulheres`, `Esportes`, `Perfumes` ou `Casa`.
+O JID também serve para reconhecer o assunto. Assunto sem grupo cadastrado leva
+ao Geral.
+
 ### Quantas pessoas o site levou para o grupo
 
 Os botões apontam para `/entrar/?de=<origem>`, que registra o clique e
@@ -467,6 +476,40 @@ converte, e qual parte dela converte.
 
 Clique com todos os grupos lotados também é registrado: é demanda sem vaga, o
 sinal de que está na hora de abrir o próximo grupo.
+
+### Quantas pessoas o site levou para a loja
+
+Os botões "Ver na loja" apontam para `/ir/<id>/`, que registra a saída e
+redireciona para o nosso link de afiliado: o do post, ou o que o bot guardou, ou o
+da Amazon montado com `AMAZON_PARTNER_TAG`. No admin, em **Saídas para a loja**, a
+coluna "com afiliado" mostra quando nenhum dos três existia e a pessoa foi para o
+anúncio sem o nosso código.
+
+### Páginas do site
+
+| Endereço | O que é |
+| --- | --- |
+| `/ofertas/` | Tudo que saiu nos últimos 7 dias, com busca, faixa de preço, loja e cupom |
+| `/ofertas/<assunto>/` | A mesma lista, de um assunto só |
+| `/preco/` | Consulta: a pessoa cola um link ou digita um nome e vê a curva |
+| `/desafio/` | Cinco produtos por dia, três preços cada; os mesmos para todo mundo |
+| `/agora.json` | As últimas ofertas, para o painel "ao vivo" da página inicial |
+
+O desafio só usa produto com 7 dias ou mais de coleta e com foto. Sem cinco
+desses, a página avisa e o bloco some da página inicial.
+
+As fotos que os grupos anexam saem reduzidas em `/foto/<nome>`. A versão leve fica
+em `data/fotos-site` e pode ser apagada: ela é refeita na visita seguinte.
+
+### Ver o site no seu computador
+
+```bash
+sh scripts/site-local.sh
+```
+
+Abre em `http://localhost:8123`, com banco próprio (`data/site-local.db`) e sem
+mexer no `.env`. Com `sh scripts/site-local.sh celular`, também abre no celular da
+mesma rede.
 
 ### Dados de demonstração no site no ar
 

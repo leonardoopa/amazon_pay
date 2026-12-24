@@ -1,0 +1,88 @@
+{% extends "vitrine/base.html" %}
+{% load loja %}
+{% block title %}{% if tema %}Ofertas de {{ tema.nome }}{% else %}Todas as ofertas{% endif %} | Comunidade do Desconto{% endblock %}
+{% block description %}{% if tema %}Ofertas de {{ tema.nome }}: {{ tema.resumo }}{% else %}Ofertas do Mercado Livre e da Amazon dos últimos 7 dias, com filtro por preço, loja e cupom.{% endif %}{% endblock %}
+{% block og_title %}{% if tema %}Ofertas de {{ tema.nome }}{% else %}Todas as ofertas{% endif %}{% endblock %}
+
+{% block conteudo %}
+<div class="container pagina">
+  <header class="pagina-cabeca">
+    <div>
+      <h1>{% if tema %}{{ tema.nome }}{% else %}Todas as ofertas{% endif %}</h1>
+      <p class="secao-texto">{% if tema %}{{ tema.resumo }}{% else %}O que saiu nos grupos nos últimos 7 dias.{% endif %}</p>
+    </div>
+    {% if grupo_do_tema %}
+      <a class="botao" href="{% url 'vitrine:entrar' %}?de=lista&amp;grupo={{ tema.slug }}" target="_blank" rel="noopener">Entrar em {{ tema.nome }}</a>
+    {% endif %}
+  </header>
+
+  <nav class="assuntos" aria-label="Assuntos">
+    {% for aba, quantas in abas %}
+      <a href="{% if aba.geral %}{% url 'vitrine:ofertas' %}{% else %}{% url 'vitrine:tema' aba.slug %}{% endif %}{% if consulta %}?{{ consulta }}{% endif %}"{% if aba.slug == tema.slug or aba.geral and not tema %} aria-current="page"{% endif %}>{% if aba.geral %}Tudo{% else %}{{ aba.nome }}{% endif %} <span>{{ quantas }}</span></a>
+    {% endfor %}
+  </nav>
+
+  <details class="filtros" data-filtros open>
+    <summary>{% icone "filtro" %}Filtrar e ordenar{% if aplicados %} <span class="filtros-conta">{{ aplicados|length }}</span>{% endif %}</summary>
+    <form action="" data-filtro-form>
+      <div class="campo campo-largo">
+        <label for="f-q">Procurar</label>
+        <input id="f-q" name="q" type="search" value="{{ filtro.q|default_if_none:'' }}" placeholder="Tênis, creatina, panela">
+      </div>
+      <div class="campo">
+        <label for="f-de">Preço de</label>
+        <input id="f-de" name="de" type="number" min="0" step="any" inputmode="decimal" placeholder="R$ 0" value="{{ filtro.de|default_if_none:''|stringformat:'s' }}">
+      </div>
+      <div class="campo">
+        <label for="f-ate">até</label>
+        <input id="f-ate" name="ate" type="number" min="0" step="any" inputmode="decimal" placeholder="sem limite" value="{{ filtro.ate|default_if_none:''|stringformat:'s' }}">
+      </div>
+      <div class="campo">
+        <label for="f-loja">Loja</label>
+        <select id="f-loja" name="loja">
+          <option value="">Todas</option>
+          {% for valor, rotulo in lojas %}<option value="{{ valor }}"{% if filtro.loja == valor %} selected{% endif %}>{{ rotulo }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="campo">
+        <label for="f-ordem">Ordem</label>
+        <select id="f-ordem" name="ordem">
+          {% for valor, rotulo in ordens %}<option value="{{ valor }}"{% if filtro.ordem == valor %} selected{% endif %}>{{ rotulo }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="filtros-pe">
+        <div class="faixas">
+          {% for faixa in faixas %}<a href="{{ faixa.url }}"{% if faixa.ativa %} aria-current="true"{% endif %}>{{ faixa.rotulo }}</a>{% endfor %}
+        </div>
+        <label class="escolha"><input type="checkbox" name="cupom" value="1"{% if filtro.cupom %} checked{% endif %}>Com cupom</label>
+        <label class="escolha"><input type="checkbox" name="medidas" value="1"{% if filtro.medidas %} checked{% endif %}>Desconto medido por nós</label>
+        <button class="botao botao-mini" type="submit">Filtrar</button>
+      </div>
+    </form>
+  </details>
+
+  <div class="resultado">
+    <p role="status"><b>{{ total }}</b> oferta{{ total|pluralize }}</p>
+    {% for a in aplicados %}<a class="aplicado" href="{{ a.url }}">{{ a.rotulo }}{% icone "x" %}<span class="so-leitor">tirar filtro</span></a>{% endfor %}
+    {% if aplicados %}<a class="limpar" href="?">Limpar tudo</a>{% endif %}
+  </div>
+
+  {% if pagina.object_list %}
+    <div class="ofertas-grid">
+      {% for item in pagina %}{% include "vitrine/_cartao.html" %}{% endfor %}
+    </div>
+    {% if pagina.has_other_pages %}
+      <nav class="paginas" aria-label="Páginas da lista">
+        {% if pagina.has_previous %}<a class="botao botao-fantasma botao-mini" rel="prev" href="?{% if consulta %}{{ consulta }}&amp;{% endif %}pagina={{ pagina.previous_page_number }}">Anterior</a>{% endif %}
+        <span>Página {{ pagina.number }} de {{ pagina.paginator.num_pages }}</span>
+        {% if pagina.has_next %}<a class="botao botao-fantasma botao-mini" rel="next" href="?{% if consulta %}{{ consulta }}&amp;{% endif %}pagina={{ pagina.next_page_number }}">Próxima</a>{% endif %}
+      </nav>
+    {% endif %}
+  {% else %}
+    <div class="painel vazio">
+      <h2>Nenhuma oferta com esse filtro.</h2>
+      <p>{% if aplicados %}Tire um filtro ou <a href="?">veja todas</a>.{% else %}As ofertas aparecem aqui assim que saem nos grupos.{% endif %}</p>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

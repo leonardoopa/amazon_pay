@@ -9,7 +9,7 @@ from __future__ import annotations
 from django.contrib import admin
 from django.utils.html import format_html
 
-from .models import Clique, Grupo, Inscrito
+from .models import Clique, Grupo, Inscrito, Saida
 
 
 @admin.register(Grupo)
@@ -62,6 +62,22 @@ class CliqueAdmin(admin.ModelAdmin):
 
     list_display = ("criado_em", "origem", "grupo")
     list_filter = ("origem", "grupo", "criado_em")
+    date_hierarchy = "criado_em"
+
+    def has_add_permission(self, request) -> bool:
+        return False
+
+    def has_change_permission(self, request, obj=None) -> bool:
+        return False
+
+
+@admin.register(Saida)
+class SaidaAdmin(admin.ModelAdmin):
+    """Somente leitura, como os cliques: que produto levou gente para a loja."""
+
+    list_display = ("criado_em", "external_id", "loja", "origem", "com_afiliado")
+    list_filter = ("loja", "origem", "com_afiliado", "criado_em")
+    search_fields = ("external_id",)
     date_hierarchy = "criado_em"
 
     def has_add_permission(self, request) -> bool:

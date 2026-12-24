@@ -1,4 +1,4 @@
-{% load static %}<!doctype html>
+{% load static loja %}<!doctype html>
 <html lang="pt-BR" data-theme="dark">
 <head>
 <meta charset="utf-8">
@@ -33,9 +33,13 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{% static 'vitrine/css/app.css' %}">
+<link rel="manifest" href="{% url 'vitrine:manifesto' %}">
+<link rel="apple-touch-icon" href="{% static 'vitrine/img/icone-180.png' %}">
+<meta name="theme-color" content="#08090c">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏷️</text></svg>">
 </head>
-<body>
+<body class="{% block classe %}{% endblock %}">
+{% include "vitrine/_icones.html" %}
 
 <div class="progresso" data-progresso aria-hidden="true"></div>
 
@@ -47,7 +51,9 @@
     </a>
     <nav class="topo-nav">
       <a href="{% url 'vitrine:home' %}#como">Como funciona</a>
-      <a href="{% url 'vitrine:home' %}#ofertas">Ofertas</a>
+      <a href="{% url 'vitrine:ofertas' %}">Ofertas</a>
+      <a href="{% url 'vitrine:preco' %}">Consultar preço</a>
+      <a href="{% url 'vitrine:jogo' %}">Desafio</a>
       {% if grupo_aberto %}
         <a class="botao botao-mini" href="{% url 'vitrine:entrar' %}?de=topo" target="_blank" rel="noopener">Entrar no grupo</a>
       {% endif %}
@@ -63,7 +69,7 @@
   </div>
 {% endif %}
 
-{% block conteudo %}{% endblock %}
+<main>{% block conteudo %}{% endblock %}</main>
 
 <footer class="rodape">
   <div class="rodape-grid">
@@ -79,15 +85,37 @@
       <p class="rodape-texto">
         Usamos links de afiliado. Ganhamos uma comissão da loja quando você
         compra, e <strong>o preço para você não muda</strong>. É o que mantém
-        a comunidade gratuita.
+        a comunidade gratuita. Como associada da Amazon, a Comunidade do
+        Desconto ganha com compras qualificadas.
       </p>
     </div>
+    <nav class="rodape-links" aria-label="Rodapé">
+      <a href="{% url 'vitrine:ofertas' %}">Todas as ofertas</a>
+      <a href="{% url 'vitrine:preco' %}">Consultar preço</a>
+      <a href="{% url 'vitrine:jogo' %}">Desafio do preço</a>
+      <a href="{% url 'vitrine:privacidade' %}">Privacidade</a>
+    </nav>
   </div>
   <p class="rodape-fim">
     Não somos o Mercado Livre nem temos vínculo com a loja. Preços e
     disponibilidade mudam sem aviso — confirme sempre na página do produto.
   </p>
 </footer>
+
+{% block barra %}
+{% comment %}
+  No celular o menu do topo só tem o botão do grupo; as páginas ficam aqui, ao
+  alcance do polegar.
+{% endcomment %}
+{% with aqui=request.resolver_match.url_name %}
+<nav class="barra-app" aria-label="Páginas">
+  <a href="{% url 'vitrine:home' %}"{% if aqui == "home" %} aria-current="page"{% endif %}>{% icone "casa" %}Início</a>
+  <a href="{% url 'vitrine:ofertas' %}"{% if aqui == "ofertas" or aqui == "tema" %} aria-current="page"{% endif %}>{% icone "cupom" %}Ofertas</a>
+  <a href="{% url 'vitrine:preco' %}"{% if aqui == "preco" %} aria-current="page"{% endif %}>{% icone "regua" %}Preço</a>
+  <a href="{% url 'vitrine:jogo' %}"{% if aqui == "jogo" %} aria-current="page"{% endif %}>{% icone "raio" %}Desafio</a>
+</nav>
+{% endwith %}
+{% endblock %}
 
 {% comment %}
   `rede.js` primeiro: os dois de baixo consultam `window.RedeCara()` para
@@ -96,5 +124,6 @@
 <script src="{% static 'vitrine/js/rede.js' %}" defer></script>
 <script src="{% static 'vitrine/js/scroll-cinema.js' %}" defer></script>
 <script src="{% static 'vitrine/js/scroll.js' %}" defer></script>
+<script src="{% static 'vitrine/js/site.js' %}" defer></script>
 </body>
 </html>

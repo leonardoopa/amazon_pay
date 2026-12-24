@@ -1,39 +1,58 @@
 {% extends "vitrine/base.html" %}
+{% load loja %}
 
-{% block title %}{{ produto.title }} — Comunidade do Desconto{% endblock %}
-{% block description %}{% if demonstracao %}Exemplo de curva de preço — série de demonstração, não coletada.{% else %}Curva de preço real dos últimos {{ dias }} dias deste produto, coletada dia a dia.{% endif %}{% endblock %}
-{% block og_title %}{{ produto.title }}{% endblock %}
-{% block og_description %}{% if post and verificado %}R$ {{ post.price|floatformat:2 }} — {{ post.discount_pct|floatformat:0 }}% abaixo da mediana histórica.{% elif post %}R$ {{ post.price|floatformat:2 }} — {{ post.discount_pct|floatformat:0 }}% abaixo do preço anunciado pela loja.{% else %}Histórico de preço aberto.{% endif %}{% endblock %}
-{% block og_image_alt %}{{ produto.title }}{% endblock %}
+{% block title %}{{ titulo }} — Comunidade do Desconto{% endblock %}
+{% block description %}{% if demonstracao %}Exemplo de curva de preço — série de demonstração, não coletada.{% else %}{% if item %}{{ titulo }} por {{ item.preco|reais }}. {% endif %}Veja o cupom e a curva de preço.{% endif %}{% endblock %}
+{% block og_title %}{{ titulo }}{% endblock %}
+{% block og_description %}{% if item %}{{ item.preco|reais }}{% if item.antes %} — {{ item.desconto }}% abaixo {% if item.verificado %}da mediana histórica{% else %}do preço anunciado pela loja{% endif %}{% endif %}.{% else %}Histórico de preço aberto.{% endif %}{% endblock %}
+{% block og_image_alt %}{{ titulo }}{% endblock %}
+
+{% block og_extra %}{% if dados_estruturados %}<script type="application/ld+json">{{ dados_estruturados }}</script>{% endif %}{% endblock %}
+{% block classe %}pagina-oferta{% endblock %}
 
 {% block conteudo %}
 <div class="container">
   <div class="oferta-detalhe">
-    <div class="detalhe-foto">
-      {% if produto.image_url %}
-        <img src="{{ produto.image_url }}" alt="{{ produto.title }}">
+    <div class="detalhe-foto" data-foto>
+      {% if foto %}
+        <img src="{{ foto }}" alt="{{ titulo }}" fetchpriority="high" width="800" height="800">
       {% else %}
         <span class="oferta-vazia">sem foto</span>
       {% endif %}
     </div>
 
     <div class="detalhe">
-      <h1>{{ produto.title }}</h1>
+      <h1>{{ titulo }}</h1>
 
-      {% if post %}
+      {% if item %}
         <div class="detalhe-preco">
-          <span class="detalhe-valor">R$ {{ post.price|floatformat:2 }}</span>
+          <span class="detalhe-valor">{{ item.preco|reais }}</span>
           {% comment %}
             De onde saiu a baseline muda a frase. Com `verified` é a mediana
             que apuramos; sem, é o preço que a própria loja riscou no anúncio.
             Chamar os dois de "mediana" é o que a página acusa a loja de fazer.
           {% endcomment %}
-          <span class="oferta-media">
-            {% if verificado %}mediana{% else %}preço da loja{% endif %}
-            <s>R$ {{ post.baseline|floatformat:2 }}</s>
-          </span>
-          <span class="etiqueta-desconto" style="position:static">-{{ post.discount_pct|floatformat:0 }}%</span>
+          {% if item.antes %}
+            <span class="oferta-media">
+              {% if item.verificado %}mediana{% else %}preço da loja{% endif %}
+              <s>{{ item.antes|reais }}</s>
+            </span>
+            <span class="etiqueta-desconto" style="position:static">-{{ item.desconto }}%</span>
+          {% endif %}
         </div>
+        <p class="detalhe-quando{% if item.esfriou %} velho{% endif %}">
+          {% if item.esfriou %}Preço visto em {{ item.quando|date:"d/m" }} às {{ item.quando|date:"H:i" }}. Já pode ter mudado.{% else %}Preço visto {{ item.quando|ha_quanto }}.{% endif %}
+        </p>
+        {% if item.cupons %}
+          <div class="cupons">
+            {% for cupom in item.cupons %}
+              <button class="cupom" type="button" data-copiar="{{ cupom }}">
+                <span class="cupom-codigo">{% icone "cupom" %}{{ cupom }}</span>
+                <span class="cupom-acao" data-rotulo>{% icone "copiar" %}Copiar cupom</span>
+              </button>
+            {% endfor %}
+          </div>
+        {% endif %}
       {% endif %}
 
       <ul class="detalhe-lista">
@@ -51,48 +70,43 @@
               exemplo de como a curva fica — estes preços não foram coletados.</span>
           </li>
         {% else %}
-        {% if not verificado %}
+        {% if item and not item.verificado %}
           <li>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg>
             <span><strong>Este desconto é o que a loja anuncia</strong>, não a nossa
-              medição: veio da vitrine de ofertas do Mercado Livre. A curva abaixo é
-              nossa e continua valendo — compare você mesmo.</span>
+              medição.{% if ficha.curva %} A curva abaixo é nossa e continua valendo — compare
+              você mesmo.{% endif %}</span>
           </li>
         {% endif %}
-        <li>
+        {% if ficha.dias %}<li>
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6 9 17l-5-5"/></svg>
-          <span>{{ dias }} dia{{ dias|pluralize }} de preço coletado por nós, um registro por dia.</span>
-        </li>
-        {% if curva %}
+          <span>{{ ficha.dias }} dia{{ ficha.dias|pluralize }} de preço coletado por nós, um registro por dia.</span>
+        </li>{% endif %}
+        {% if ficha.curva %}
           <li>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6 9 17l-5-5"/></svg>
-            <span>Menor preço da série: <strong>R$ {{ curva.minimo|floatformat:2 }}</strong>. Maior: R$ {{ curva.maximo|floatformat:2 }}.</span>
+            <span>Menor preço da série: <strong>{{ ficha.curva.minimo|reais }}</strong>. Maior: {{ ficha.curva.maximo|reais }}.</span>
           </li>
-          {% if curva.menor_da_serie %}
-            <li>
-              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6 9 17l-5-5"/></svg>
-              <span><strong>É o menor preço desde que começamos a monitorar.</strong></span>
-            </li>
-          {% endif %}
         {% endif %}
-        {% if primeiro_dia %}
+        {% if ficha.primeiro_dia %}
           <li>
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M20 6 9 17l-5-5"/></svg>
-            <span>Monitorando desde {{ primeiro_dia|date:"d/m/Y" }}.</span>
+            <span>Monitorando desde {{ ficha.primeiro_dia|date:"d/m/Y" }}.</span>
           </li>
         {% endif %}
         {% endif %}
       </ul>
 
       <div class="hero-acoes">
-        <a class="botao" href="{{ produto.url }}" target="_blank" rel="noopener nofollow sponsored">
-          Ver na loja
+        <a class="botao" href="{% url 'vitrine:ir' produto.external_id %}?de=oferta" target="_blank" rel="noopener nofollow sponsored" data-principal>
+          {% if produto.source == "amazon" %}Ver na Amazon{% else %}Ver no Mercado Livre{% endif %}
         </a>
         {% if grupo_aberto %}
-          <a class="botao botao-fantasma" href="{% url 'vitrine:entrar' %}?de=oferta" target="_blank" rel="noopener">
+          <a class="botao botao-fantasma" href="{% url 'vitrine:entrar' %}?de=oferta{% if grupo_do_tema %}&amp;grupo={{ tema.slug }}{% endif %}" target="_blank" rel="noopener">
             Receber as próximas
           </a>
         {% endif %}
+        <a class="enviar" href="https://wa.me/?text={{ compartilhar|urlencode:'' }}" target="_blank" rel="noopener" data-compartilhar data-titulo="{{ titulo }}" data-texto="{{ compartilhar }}">{% icone "enviar" %}Mandar para alguém</a>
       </div>
       <p class="hero-nota">
         Link de afiliado: ganhamos comissão da loja e o preço para você não muda.
@@ -101,31 +115,39 @@
     </div>
   </div>
 
-  {% if curva %}
-    <div class="painel" style="margin-top:28px">
+  {% if ficha.curva %}
+    <div class="detalhe-dados">
+    <div class="painel">
       <div class="painel-topo">
-        <span class="painel-rotulo">Curva de preço — {{ dias }} dias</span>
+        <span class="painel-rotulo">Curva de preço — {{ ficha.dias }} dias</span>
         <span class="painel-rotulo">{% if demonstracao %}preços de exemplo{% else %}coletado por nós{% endif %}</span>
       </div>
-      {% include "vitrine/_grafico.html" %}
+      {% include "vitrine/_grafico.html" with curva=ficha.curva dias=ficha.dias %}
+      {% if item.cupons and item.preco < ficha.curva.atual %}
+        <p class="grafico-nota">A curva é do preço na página da loja. Com o cupom sai por <b>{{ item.preco|reais }}</b>.</p>
+      {% endif %}
       <div class="grafico-legenda">
         <div class="legenda-item">
-          <span class="legenda-rotulo">Hoje</span>
-          <span class="legenda-valor verde">R$ {{ curva.atual|floatformat:2 }}</span>
+          <span class="legenda-rotulo">Última coleta</span>
+          <span class="legenda-valor verde">{{ ficha.curva.atual|reais }}</span>
         </div>
         <div class="legenda-item">
           <span class="legenda-rotulo">Mediana</span>
-          <span class="legenda-valor risco">R$ {{ curva.mediana|floatformat:2 }}</span>
+          <span class="legenda-valor risco">{{ ficha.curva.mediana|reais }}</span>
         </div>
         <div class="legenda-item">
           <span class="legenda-rotulo">Mínimo</span>
-          <span class="legenda-valor">R$ {{ curva.minimo|floatformat:2 }}</span>
+          <span class="legenda-valor">{{ ficha.curva.minimo|reais }}</span>
         </div>
         <div class="legenda-item">
           <span class="legenda-rotulo">Máximo</span>
-          <span class="legenda-valor">R$ {{ curva.maximo|floatformat:2 }}</span>
+          <span class="legenda-valor">{{ ficha.curva.maximo|reais }}</span>
         </div>
       </div>
+    </div>
+    {% if not demonstracao %}
+      <div class="painel painel-medidor">{% include "vitrine/_medidor.html" with veredito=ficha.veredito %}</div>
+    {% endif %}
     </div>
   {% else %}
     <div class="painel" style="margin-top:28px">
@@ -136,6 +158,29 @@
     </div>
   {% endif %}
 
-  <a class="voltar" href="{% url 'vitrine:home' %}">&larr; ver todas as ofertas</a>
+  {% if no_grupo %}
+    <section class="no-grupo">
+      <h2>Como saiu no grupo</h2>
+      <div class="zap"><div class="balao">{{ no_grupo }}{% if item %}<span class="balao-hora">{{ item.quando|date:"H:i" }}</span>{% endif %}</div></div>
+    </section>
+  {% endif %}
+
+  {% if parecidas %}
+    <section class="parecidas">
+      <h2>{% if tema.geral %}Outras ofertas{% else %}Mais em {{ tema.nome }}{% endif %}</h2>
+      <div class="ofertas-grid">{% for item in parecidas %}{% include "vitrine/_cartao.html" %}{% endfor %}</div>
+    </section>
+  {% endif %}
+
+  <a class="voltar" href="{% url 'vitrine:ofertas' %}">&larr; ver todas as ofertas</a>
 </div>
+{% endblock %}
+
+{% block barra %}
+{% if item %}
+  <div class="barra-compra" data-barra>
+    <span class="barra-preco">{{ item.preco|reais }}</span>
+    <a class="botao" href="{% url 'vitrine:ir' produto.external_id %}?de=oferta" target="_blank" rel="noopener nofollow sponsored">Ver na loja</a>
+  </div>
+{% else %}{{ block.super }}{% endif %}
 {% endblock %}

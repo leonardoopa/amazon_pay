@@ -1,0 +1,74 @@
+{% extends "vitrine/base.html" %}
+{% load loja %}
+{% block title %}Desafio do preço | Comunidade do Desconto{% endblock %}
+{% block description %}Cinco produtos, três preços cada. Descubra quanto cada um costuma custar de verdade.{% endblock %}
+{% block og_title %}Desafio do preço: você sabe quanto custa?{% endblock %}
+{% block og_description %}Cinco produtos por dia, os mesmos para todo mundo. Quantos você acerta?{% endblock %}
+
+{% block conteudo %}
+<div class="container pagina">
+{% if marcas %}
+  <section class="placar" data-placar="{{ acertos }}" data-dia="{{ hoje|date:'Y-m-d' }}">
+    <h1>Você acertou {{ acertos }} de {{ marcas|length }}.</h1>
+    <p class="placar-marcas" aria-hidden="true">{% for certo in marcas %}<span class="{% if certo %}certa{% else %}errada{% endif %}"></span>{% endfor %}</p>
+    <p class="secao-texto">
+      {% if acertos == marcas|length %}Gabaritou. Loja nenhuma engana você.
+      {% elif acertos >= 3 %}Bom olho. Amanhã tem outros cinco.
+      {% else %}É difícil mesmo, e é por isso que a gente anota o preço todo dia.{% endif %}
+      <span data-sequencia></span>
+    </p>
+    <div class="hero-acoes">
+      <a class="botao" href="https://wa.me/?text={{ compartilhar|urlencode:'' }}" target="_blank" rel="noopener" data-compartilhar data-titulo="Desafio do preço" data-texto="{{ compartilhar }}">{% icone "enviar" %}Desafiar alguém</a>
+      {% if grupo_aberto %}<a class="botao botao-fantasma" href="{% url 'vitrine:entrar' %}?de=desafio" target="_blank" rel="noopener">Entrar no grupo grátis</a>{% endif %}
+    </div>
+  </section>
+
+  <h2 class="gabarito-titulo">Quanto cada um custou</h2>
+  {% for ficha in fichas %}
+    <article class="painel ficha">
+      <a class="ficha-foto" data-foto href="{% url 'vitrine:oferta' ficha.p.external_id %}" tabindex="-1" aria-hidden="true"><img src="{{ ficha.p.foto }}" alt="" loading="lazy" width="200" height="200"></a>
+      <div class="ficha-texto">
+        <h3><a href="{% url 'vitrine:oferta' ficha.p.external_id %}">{{ ficha.p.titulo }}</a></h3>
+        <p class="ficha-resposta {% if ficha.acertou %}certa{% else %}errada{% endif %}">{% if ficha.acertou %}Você acertou{% else %}Você errou{% endif %}</p>
+        {% if ficha.curva %}<p class="ficha-quando">Preço normal: <b>{{ ficha.curva.mediana|reais }}</b>. Último que vimos: <b>{{ ficha.preco|reais }}</b>.</p>{% endif %}
+      </div>
+      {% if ficha.curva %}<div class="ficha-curva">{% include "vitrine/_grafico.html" with curva=ficha.curva dias=ficha.dias %}</div>
+      <div class="ficha-medidor">{% include "vitrine/_medidor.html" with veredito=ficha.veredito %}</div>{% endif %}
+    </article>
+  {% endfor %}
+
+{% elif perguntas %}
+  <header class="desafio-cabeca">
+    <h1>Quanto isso costuma custar?</h1>
+    <p class="secao-texto">Só um dos três é o preço normal, medido por nós. Os cinco de hoje são os mesmos para todo mundo.</p>
+  </header>
+  <form class="jogo" action="{% url 'vitrine:jogo' %}" data-jogo>
+    {% for p in perguntas %}
+      {% with n=forloop.counter0 %}
+      <fieldset class="pergunta-preco" data-certa="{{ p.certa }}">
+        <legend class="so-leitor">Produto {{ forloop.counter }} de {{ perguntas|length }}: {{ p.titulo }}</legend>
+        <div class="jogo-foto" data-foto><img src="{{ p.foto }}" alt="" width="520" height="520"{% if not forloop.first %} loading="lazy"{% endif %}></div>
+        <div class="jogo-lado">
+          <p class="jogo-conta">{{ forloop.counter }} de {{ perguntas|length }}</p>
+          <p class="jogo-titulo">{{ p.titulo }}</p>
+          <div class="jogo-opcoes">
+            {% for opcao in p.opcoes %}
+              <label><input type="radio" name="r{{ n }}" value="{{ forloop.counter0 }}" required><span>{{ opcao|reais }}</span></label>
+            {% endfor %}
+          </div>
+          <p class="jogo-resposta" role="status" data-resposta data-texto="Mediana de {{ p.dias }} dias de coleta."></p>
+          <button class="botao" type="button" data-proxima hidden>{% if forloop.last %}Ver meu placar{% else %}Próximo produto{% endif %}</button>
+        </div>
+      </fieldset>
+      {% endwith %}
+    {% endfor %}
+    <button class="botao jogo-enviar" type="submit">Ver meu placar</button>
+  </form>
+{% else %}
+  <div class="painel vazio">
+    <h1>O desafio de hoje ainda não está pronto.</h1>
+    <p>Faltam produtos com histórico suficiente. Enquanto isso, <a href="{% url 'vitrine:ofertas' %}">veja as ofertas</a>.</p>
+  </div>
+{% endif %}
+</div>
+{% endblock %}
